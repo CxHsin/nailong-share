@@ -6,3 +6,4 @@ __pycache__/
 .vercel/
 .wrangler/
 artifacts/
+api/_generated/

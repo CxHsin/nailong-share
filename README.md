@@ -10,8 +10,25 @@ Nailong Share 是一个公开阅读网站，汇集值得学习的文章与视频
 - **搜索与回顾**：全文搜索正文，通过章节目录跳转，或浏览最近整理的笔记。
 - **保存 PDF**：在阅读页文末下载 PDF，方便离线阅读。
 - **发现主题**：按现有文章标签筛选内容，关注状态保存在当前浏览器中。
+- **Agent / MCP 接入**：支持通过 Remote MCP（`https://nailong-share.vercel.app/api/mcp`）或 `/llms.txt` 直接检索和按章节读取全部笔记。
 
 阅读无需登录。欢迎把你认为值得重读的内容[推荐给我们](https://github.com/CxHsin/nailong-share/issues/new)，也欢迎参与整理和改进。
+
+## Agent / MCP 接入
+
+在支持 Streamable HTTP Remote MCP 的客户端中添加：
+
+```json
+{
+  "mcpServers": {
+    "nailong-share": {
+      "url": "https://nailong-share.vercel.app/api/mcp"
+    }
+  }
+}
+```
+
+可用工具：`list_notes`、`list_tags`、`search_notes`、`get_note_outline`、`get_note_content`。构建时会自动根据 `src/content/notes/*.md` 重建索引，无需额外数据库或手动同步。
 
 ## 推荐好文章或视频
 
