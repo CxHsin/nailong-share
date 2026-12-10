@@ -1,0 +1,316 @@
+---
+import Icon from './Icon.astro';
+
+const mcpEndpoint = 'https://nailong-share.vercel.app/api/mcp';
+const configSnippet = JSON.stringify(
+  {
+    mcpServers: {
+      'nailong-share': {
+        url: mcpEndpoint,
+      },
+    },
+  },
+  null,
+  2,
+);
+const tools = ['list_notes', 'list_tags', 'search_notes', 'get_note_outline', 'get_note_content'];
+---
+<div id="mcp-modal" class="mcp-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="mcp-dialog-title" data-pagefind-ignore>
+  <div class="mcp-dialog">
+    <header class="mcp-dialog-header">
+      <div class="mcp-title-group">
+        <span class="mcp-badge" aria-hidden="true"><Icon name="mcp" /></span>
+        <div>
+          <h2 id="mcp-dialog-title">Nailong Share MCP</h2>
+          <p class="mcp-subtitle"><span class="mcp-dot" aria-hidden="true"></span>Streamable HTTP · 免鉴权直接供 Agent 检索</p>
+        </div>
+      </div>
+      <button type="button" class="icon-button mcp-close" aria-label="关闭 MCP 弹窗"><Icon name="close" /></button>
+    </header>
+
+    <div class="mcp-section">
+      <div class="mcp-label-row">
+        <span class="mcp-label">Remote MCP Endpoint</span>
+        <button type="button" class="mcp-copy-btn" data-copy={mcpEndpoint}>
+          <span class="copy-icon-wrap"><Icon name="copy" class="icon-copy" /><Icon name="check" class="icon-check" /></span>
+          <span class="copy-text">复制地址</span>
+        </button>
+      </div>
+      <div class="mcp-endpoint-box"><code>{mcpEndpoint}</code></div>
+    </div>
+
+    <div class="mcp-section">
+      <div class="mcp-label-row">
+        <span class="mcp-label">客户端配置（JSON）</span>
+        <button type="button" class="mcp-copy-btn" data-copy={configSnippet}>
+          <span class="copy-icon-wrap"><Icon name="copy" class="icon-copy" /><Icon name="check" class="icon-check" /></span>
+          <span class="copy-text">复制配置</span>
+        </button>
+      </div>
+      <pre class="mcp-code"><code>{configSnippet}</code></pre>
+    </div>
+
+    <div class="mcp-section">
+      <span class="mcp-label">可用工具</span>
+      <ul class="mcp-tools">
+        {tools.map((tool) => <li><code>{tool}</code></li>)}
+      </ul>
+    </div>
+
+    <footer class="mcp-dialog-footer">
+      <a class="mcp-foot-link" href="/llms.txt" target="_blank" rel="noopener noreferrer">查看 /llms.txt <Icon name="arrow" /></a>
+      <a class="mcp-foot-link" href="/api/mcp" target="_blank" rel="noopener noreferrer">接口状态 JSON <Icon name="arrow" /></a>
+    </footer>
+  </div>
+</div>
+
+<style>
+  .mcp-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgba(0, 0, 0, 0.52);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    opacity: 0;
+    transition: opacity 200ms ease;
+  }
+  .mcp-backdrop.is-open { opacity: 1; }
+  .mcp-dialog {
+    width: 100%;
+    max-width: 520px;
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 24px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    transform: translateY(10px) scale(0.97);
+    opacity: 0;
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+  }
+  .mcp-backdrop.is-open .mcp-dialog {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+  .mcp-dialog-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--soft-line);
+  }
+  .mcp-title-group { display: flex; align-items: center; gap: 12px; }
+  .mcp-badge {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    display: grid;
+    place-items: center;
+    color: var(--ink);
+    flex-shrink: 0;
+  }
+  .mcp-badge svg { width: 20px; height: 20px; }
+  .mcp-dialog-header h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+  }
+  .mcp-subtitle {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .mcp-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #1a8917;
+    box-shadow: 0 0 0 3px rgba(26, 137, 23, 0.18);
+  }
+  .mcp-close { width: 32px; height: 32px; border-radius: 50%; transition: background 160ms ease, color 160ms ease; }
+  .mcp-close:hover { background: var(--surface); color: var(--ink); }
+  .mcp-close svg { width: 18px; height: 18px; }
+  .mcp-section { margin-top: 18px; }
+  .mcp-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  .mcp-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+  .mcp-copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 12px;
+    transition: color 160ms ease, border-color 160ms ease, background 160ms ease, transform 140ms ease;
+  }
+  .mcp-copy-btn:hover { color: var(--ink); border-color: var(--muted); }
+  .mcp-copy-btn:active { transform: scale(0.96); }
+  .mcp-copy-btn.copied { color: #1a8917; border-color: rgba(26, 137, 23, 0.5); }
+  .copy-icon-wrap { position: relative; width: 14px; height: 14px; display: inline-block; }
+  .copy-icon-wrap svg {
+    position: absolute;
+    inset: 0;
+    width: 14px;
+    height: 14px;
+    transition: opacity 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .copy-icon-wrap .icon-check { opacity: 0; transform: scale(0.6); }
+  .mcp-copy-btn.copied .icon-copy { opacity: 0; transform: scale(0.6); }
+  .mcp-copy-btn.copied .icon-check { opacity: 1; transform: scale(1); }
+  .mcp-endpoint-box {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    overflow-x: auto;
+  }
+  .mcp-endpoint-box code {
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .mcp-code {
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--code-bg);
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.65;
+    color: var(--ink);
+  }
+  .mcp-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 0;
+  }
+  .mcp-tools li code {
+    display: inline-block;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--soft-line);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .mcp-dialog-footer {
+    margin-top: 20px;
+    padding-top: 14px;
+    border-top: 1px solid var(--soft-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .mcp-foot-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    color: var(--muted);
+    transition: color 160ms ease;
+  }
+  .mcp-foot-link svg { width: 14px; height: 14px; transition: transform 180ms ease; }
+  .mcp-foot-link:hover { color: var(--ink); }
+  .mcp-foot-link:hover svg { transform: translate(2px, -2px); }
+  @media (prefers-reduced-motion: reduce) {
+    .mcp-backdrop, .mcp-dialog, .mcp-copy-btn, .copy-icon-wrap svg, .mcp-foot-link svg { transition: none; }
+  }
+</style>
+
+<script>
+  const modal = document.querySelector<HTMLElement>('#mcp-modal');
+  const trigger = document.querySelector<HTMLButtonElement>('.mcp-trigger');
+  const closeBtn = modal?.querySelector<HTMLButtonElement>('.mcp-close');
+
+  if (modal && trigger) {
+    let closeTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function openModal() {
+      clearTimeout(closeTimer);
+      modal!.hidden = false;
+      trigger!.setAttribute('aria-expanded', 'true');
+      requestAnimationFrame(() => modal!.classList.add('is-open'));
+      closeBtn?.focus();
+    }
+
+    function closeModal() {
+      modal!.classList.remove('is-open');
+      trigger!.setAttribute('aria-expanded', 'false');
+      closeTimer = setTimeout(() => {
+        modal!.hidden = true;
+      }, 210);
+      trigger!.focus();
+    }
+
+    trigger.addEventListener('click', () => {
+      if (modal.hidden) openModal();
+      else closeModal();
+    });
+    closeBtn?.addEventListener('click', closeModal);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !modal.hidden) {
+        e.preventDefault();
+        closeModal();
+      }
+    });
+
+    modal.querySelectorAll<HTMLButtonElement>('.mcp-copy-btn').forEach((btn) => {
+      let resetTimer: ReturnType<typeof setTimeout> | undefined;
+      btn.addEventListener('click', async () => {
+        const text = btn.dataset.copy ?? '';
+        const label = btn.querySelector<HTMLElement>('.copy-text');
+        const original = label?.dataset.original ?? label?.textContent ?? '复制';
+        if (label && !label.dataset.original) label.dataset.original = original;
+        try {
+          await navigator.clipboard.writeText(text);
+          btn.classList.add('copied');
+          if (label) label.textContent = '已复制';
+          clearTimeout(resetTimer);
+          resetTimer = setTimeout(() => {
+            btn.classList.remove('copied');
+            if (label) label.textContent = original;
+          }, 1800);
+        } catch {
+          if (label) label.textContent = '请手动复制';
+        }
+      });
+    });
+  }
+</script>

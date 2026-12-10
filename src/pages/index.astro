@@ -2,109 +2,472 @@
 import { getCollection } from 'astro:content';
 import Layout from '../layouts/Layout.astro';
 import Avatar from '../components/Avatar.astro';
+import Icon from '../components/Icon.astro';
 import RecommendedTopics from '../components/RecommendedTopics.astro';
 import { authors } from '../data/authors';
-const notes = (await getCollection('notes')).sort((a,b) => b.data.date.localeCompare(a.data.date));
+
+const notes = (await getCollection('notes')).sort((a, b) => b.data.date.localeCompare(a.data.date));
 const topicCounts = new Map<string, number>();
-notes.forEach(note => note.data.tags.forEach(tag => topicCounts.set(tag, (topicCounts.get(tag) ?? 0) + 1)));
+notes.forEach((note) =>
+  note.data.tags.forEach((tag) => topicCounts.set(tag, (topicCounts.get(tag) ?? 0) + 1)),
+);
 const topics = [...topicCounts.keys()].sort((a, b) => topicCounts.get(b)! - topicCounts.get(a)!);
 ---
 <Layout home>
   <main id="main" class="home-main">
     <section id="feed" class="library" aria-labelledby="collection-title">
-      <h1 id="collection-title" class="sr-only">所有文章</h1>
-      <div class="feed-tabs" role="group" aria-label="笔记列表">
-        <button type="button" class="feed-tab active" data-feed="recommended" aria-pressed="true" aria-controls="card-grid">For you</button>
-        <button type="button" class="feed-tab muted" data-feed="featured" aria-pressed="false" aria-controls="card-grid">Featured</button>
+      <div id="topic-strip" class="topic-strip" hidden aria-label="主题快捷切换">
+        <button type="button" class="topic-strip-all" data-topic-clear>
+          <Icon name="compass" />
+          <span>全部主题</span>
+        </button>
+        <div class="topic-strip-track" role="list">
+          {topics.map((topic) => (
+            <button
+              type="button"
+              role="listitem"
+              class="topic-strip-pill"
+              data-topic-filter={topic}
+              aria-pressed="false"
+              aria-controls="card-grid"
+            >
+              {topic}
+            </button>
+          ))}
+        </div>
       </div>
+
+      <header id="topic-hero" class="topic-hero" data-active="false">
+        <div class="topic-hero-eyebrow" hidden>
+          <Icon name="tag" />
+          <span>主题精选</span>
+        </div>
+        <h1 id="collection-title" class="sr-only">所有文章</h1>
+        <div id="topic-hero-meta" class="topic-hero-meta" hidden>
+          <span class="topic-stat"><Icon name="book" /><span id="topic-story-count"></span></span>
+          <span class="author-dot" aria-hidden="true">·</span>
+          <span class="topic-stat" id="topic-author-count"></span>
+        </div>
+        <div id="topic-hero-actions" class="topic-hero-actions" hidden>
+          <button type="button" id="topic-hero-follow" class="topic-hero-follow" aria-pressed="false">
+            <span class="follow-icon-wrap" aria-hidden="true">
+              <Icon name="plus" class="icon-plus" />
+              <Icon name="check" class="icon-check" />
+            </span>
+            <span class="follow-label">关注主题</span>
+          </button>
+          <button type="button" class="topic-hero-back" data-topic-clear>
+            <Icon name="back" />
+            <span>返回全部</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="feed-tabs" role="group" aria-label="笔记列表">
+        <button type="button" class="feed-tab active" data-feed="recommended" aria-pressed="true" aria-controls="card-grid">
+          <Icon name="sparkles" class="tab-icon" />
+          <span>For you</span>
+        </button>
+        <button type="button" class="feed-tab muted" data-feed="featured" aria-pressed="false" aria-controls="card-grid">
+          <Icon name="star" class="tab-icon tab-icon-star" />
+          <span>Featured</span>
+        </button>
+        <span class="feed-tab-indicator" aria-hidden="true"></span>
+      </div>
+
       <p id="search-status" class="search-status" aria-live="polite"></p>
       <div id="search-results" class="search-results" hidden></div>
+
       <div class="card-grid" id="card-grid">
-        {notes.map((note, index) => <article class="note-card" data-topics={JSON.stringify(note.data.tags)}>
-          <div class="card-author"><a class="card-author-link" href={authors[note.data.author]?.url ?? note.data.source} target="_blank" rel="noreferrer"><Avatar name={note.data.author} src={authors[note.data.author]?.avatar} /><span>{note.data.author}</span></a><span class="author-dot">·</span><time datetime={note.data.date}>{note.data.date.replaceAll('-', '.')}</time></div>
-          <a class="card-link" href={`/read/${note.id}/`}>
-            <div class="card-copy"><h2>{note.data.title}</h2><p class="card-description">{note.data.description}</p></div>
-            <div class="card-image"><img src={note.data.cover} alt="" loading={index > 1 ? 'lazy' : 'eager'} width="960" height="540" /></div>
-          </a>
-        </article>)}
+        {notes.map((note, index) => (
+          <article
+            class="note-card"
+            data-topics={JSON.stringify(note.data.tags)}
+            data-author={note.data.author}
+          >
+            <div class="card-author">
+              <a
+                class="card-author-link"
+                href={authors[note.data.author]?.url ?? note.data.source}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <Avatar name={note.data.author} src={authors[note.data.author]?.avatar} />
+                <span>{note.data.author}</span>
+              </a>
+              <span class="author-dot">·</span>
+              <time datetime={note.data.date}>{note.data.date.replaceAll('-', '.')}</time>
+            </div>
+            <a class="card-link" href={`/read/${note.id}/`}>
+              <div class="card-copy">
+                <h2>{note.data.title}</h2>
+                <p class="card-description">{note.data.description}</p>
+              </div>
+              <div class="card-image">
+                <img
+                  src={note.data.cover}
+                  alt=""
+                  loading={index > 1 ? 'lazy' : 'eager'}
+                  width="960"
+                  height="540"
+                />
+              </div>
+            </a>
+            <div class="card-footer">
+              <div class="card-topics">
+                {note.data.tags.slice(0, 3).map((tag) => (
+                  <button
+                    type="button"
+                    class="card-topic-chip"
+                    data-topic-filter={tag}
+                    aria-pressed="false"
+                    aria-controls="card-grid"
+                  >
+                    <Icon name="tag" />
+                    <span>{tag}</span>
+                  </button>
+                ))}
+              </div>
+              {note.data.duration && <span class="card-duration">{note.data.duration}</span>}
+            </div>
+          </article>
+        ))}
       </div>
+
       <p class="feed-end" aria-live="polite">以上是全部 {notes.length} 篇笔记</p>
     </section>
     <RecommendedTopics topics={topics} />
   </main>
+
   <script>
-    type Result = { url: string; excerpt: string; meta: { title: string }; sub_results?: { url: string; title: string; excerpt: string }[] };
-    type Pagefind = { search: (query: string) => Promise<{ results: { data: () => Promise<Result> }[] }> };
+    type Result = {
+      url: string;
+      excerpt: string;
+      meta: { title: string };
+      sub_results?: { url: string; title: string; excerpt: string }[];
+    };
+    type Pagefind = {
+      search: (query: string) => Promise<{ results: { data: () => Promise<Result> }[] }>;
+    };
+
     const input = document.querySelector<HTMLInputElement>('#search')!;
     const grid = document.querySelector<HTMLElement>('#card-grid')!;
     const results = document.querySelector<HTMLElement>('#search-results')!;
     const status = document.querySelector<HTMLElement>('#search-status')!;
-    const tabs = document.querySelectorAll<HTMLButtonElement>('[data-feed]');
+    const tabsWrap = document.querySelector<HTMLElement>('.feed-tabs')!;
+    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-feed]'));
+    const tabIndicator = document.querySelector<HTMLElement>('.feed-tab-indicator')!;
     const cards = Array.from(grid.querySelectorAll<HTMLElement>('.note-card'));
     const feedEnd = document.querySelector<HTMLElement>('.feed-end')!;
-    const topicFilters = document.querySelectorAll<HTMLButtonElement>('[data-topic-filter]');
-    const cardTopics = new Map(cards.map(card => [card, JSON.parse(card.dataset.topics!) as string[]]));
+    const topicFilters = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-topic-filter]'));
+    const clearTopicButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-topic-clear]'));
+
+    const topicStrip = document.querySelector<HTMLElement>('#topic-strip')!;
+    const topicHero = document.querySelector<HTMLElement>('#topic-hero')!;
+    const topicEyebrow = topicHero.querySelector<HTMLElement>('.topic-hero-eyebrow')!;
+    const collectionTitle = document.querySelector<HTMLHeadingElement>('#collection-title')!;
+    const topicHeroMeta = document.querySelector<HTMLElement>('#topic-hero-meta')!;
+    const topicStoryCount = document.querySelector<HTMLElement>('#topic-story-count')!;
+    const topicAuthorCount = document.querySelector<HTMLElement>('#topic-author-count')!;
+    const topicHeroActions = document.querySelector<HTMLElement>('#topic-hero-actions')!;
+    const topicHeroFollow = document.querySelector<HTMLButtonElement>('#topic-hero-follow')!;
+
+    const cardTopics = new Map(cards.map((card) => [card, JSON.parse(card.dataset.topics!) as string[]]));
+    const allTopicSet = new Set(topicFilters.map((b) => b.dataset.topicFilter!));
+
     let activeTopic = '';
     let activeFeed = 'recommended';
-    let sequence = 0, timer: ReturnType<typeof setTimeout>;
+    let sequence = 0;
+    let timer: ReturnType<typeof setTimeout>;
     let pagefind: Pagefind;
-    function showFeed() {
-      grid.hidden = false; results.hidden = true; status.textContent = ''; feedEnd.hidden = false;
-      const matching = cards.filter(card => !activeTopic || cardTopics.get(card)!.includes(activeTopic));
-      const visible = activeFeed === 'featured' ? matching.slice(0, 10) : matching;
-      cards.forEach(card => { card.hidden = !visible.includes(card); });
-      feedEnd.textContent = activeTopic ? `「${activeTopic}」共 ${visible.length} 篇笔记` : activeFeed === 'featured' ? `以上是 Featured 的 ${visible.length} 篇笔记` : `以上是全部 ${visible.length} 篇笔记`;
-    }
-    tabs.forEach(tab => tab.addEventListener('click', () => {
-      activeFeed = tab.dataset.feed!;
-      tabs.forEach(button => {
-        const selected = button === tab;
-        button.setAttribute('aria-pressed', String(selected));
-        button.classList.toggle('active', selected);
-        button.classList.toggle('muted', !selected);
-      });
-      clearTimeout(timer); ++sequence; input.value = ''; showFeed();
-    }));
-    topicFilters.forEach(button => button.addEventListener('click', () => {
-      activeTopic = activeTopic === button.dataset.topicFilter ? '' : button.dataset.topicFilter!;
-      topicFilters.forEach(filter => filter.setAttribute('aria-pressed', String(filter.dataset.topicFilter === activeTopic)));
-      clearTimeout(timer); ++sequence; input.value = '';
-      history.replaceState(null, '', location.pathname);
-      showFeed();
-    }));
-    function appendText(parent: HTMLElement, text: string) {
-      // Pagefind excerpts contain <mark>; construct only those nodes rather than injecting HTML.
-      const parsed = new DOMParser().parseFromString(text, 'text/html');
-      for (const node of parsed.body.childNodes) {
-        if (node instanceof HTMLElement && node.tagName === 'MARK') { const mark = document.createElement('mark'); mark.textContent = node.textContent; parent.append(mark); }
-        else parent.append(document.createTextNode(node.textContent || ''));
+
+    function readFollowedTopics(): string[] {
+      try {
+        const saved: unknown = JSON.parse(localStorage.getItem('followed-topics') || '[]');
+        return Array.isArray(saved) ? saved.filter((t): t is string => typeof t === 'string') : [];
+      } catch {
+        return [];
       }
     }
+
+    function writeFollowedTopics(next: string[]) {
+      try {
+        localStorage.setItem('followed-topics', JSON.stringify(next));
+      } catch {
+        /* Keep selection in memory when storage is unavailable. */
+      }
+      window.dispatchEvent(new CustomEvent('nailong:follow-changed', { detail: { followed: next } }));
+    }
+
+    function syncHeroFollowButton() {
+      if (!activeTopic) return;
+      const followed = readFollowedTopics().includes(activeTopic);
+      topicHeroFollow.setAttribute('aria-pressed', String(followed));
+      const label = topicHeroFollow.querySelector<HTMLElement>('.follow-label')!;
+      label.textContent = followed ? '已关注' : '关注主题';
+      topicHeroFollow.setAttribute('aria-label', `${followed ? '取消关注' : '关注'}${activeTopic}`);
+    }
+
+    function syncTabIndicator(instant = false) {
+      const activeBtn = tabs.find((t) => t.dataset.feed === activeFeed) ?? tabs[0];
+      if (!activeBtn) return;
+      const wrapRect = tabsWrap.getBoundingClientRect();
+      const btnRect = activeBtn.getBoundingClientRect();
+      if (instant) tabIndicator.style.transition = 'none';
+      tabIndicator.style.width = `${btnRect.width}px`;
+      tabIndicator.style.transform = `translateX(${btnRect.left - wrapRect.left}px)`;
+      if (instant) {
+        void tabIndicator.offsetWidth;
+        tabIndicator.style.transition = '';
+      }
+    }
+
+    function animateVisibleCards(visible: HTMLElement[]) {
+      visible.forEach((card, idx) => {
+        card.classList.remove('card-enter');
+        card.style.setProperty('--stagger', `${Math.min(idx, 6) * 26}ms`);
+        void card.offsetWidth;
+        card.classList.add('card-enter');
+      });
+    }
+
+    function syncTopicHeader(matching: HTMLElement[]) {
+      const isTopic = Boolean(activeTopic);
+      topicStrip.hidden = !isTopic;
+      topicEyebrow.hidden = !isTopic;
+      topicHeroMeta.hidden = !isTopic;
+      topicHeroActions.hidden = !isTopic;
+      topicHero.dataset.active = String(isTopic);
+
+      if (isTopic) {
+        collectionTitle.classList.remove('sr-only');
+        collectionTitle.classList.add('topic-hero-title');
+        collectionTitle.textContent = activeTopic;
+        const uniqueAuthors = new Set(matching.map((card) => card.dataset.author || ''));
+        topicStoryCount.textContent = `共 ${matching.length} 篇笔记`;
+        topicAuthorCount.textContent = `${uniqueAuthors.size} 位讲者 / 作者`;
+        syncHeroFollowButton();
+
+        // Replay subtle reveal animation when switching between topics
+        topicHero.classList.remove('is-revealing');
+        void topicHero.offsetWidth;
+        topicHero.classList.add('is-revealing');
+
+        const activeStripPill = topicStrip.querySelector<HTMLButtonElement>(
+          `.topic-strip-pill[data-topic-filter="${CSS.escape(activeTopic)}"]`,
+        );
+        activeStripPill?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      } else {
+        collectionTitle.classList.add('sr-only');
+        collectionTitle.classList.remove('topic-hero-title');
+        collectionTitle.textContent = '所有文章';
+        topicHero.classList.remove('is-revealing');
+      }
+    }
+
+    function showFeed(shouldAnimate = false) {
+      grid.hidden = false;
+      results.hidden = true;
+      status.textContent = '';
+      feedEnd.hidden = false;
+
+      const matching = cards.filter(
+        (card) => !activeTopic || cardTopics.get(card)!.includes(activeTopic),
+      );
+      const visible = activeFeed === 'featured' ? matching.slice(0, 10) : matching;
+      cards.forEach((card) => {
+        card.hidden = !visible.includes(card);
+      });
+
+      syncTopicHeader(matching);
+      feedEnd.textContent = activeTopic
+        ? `「${activeTopic}」共 ${visible.length} 篇笔记`
+        : activeFeed === 'featured'
+          ? `以上是 Featured 的 ${visible.length} 篇笔记`
+          : `以上是全部 ${visible.length} 篇笔记`;
+
+      if (shouldAnimate) animateVisibleCards(visible);
+      requestAnimationFrame(() => syncTabIndicator());
+    }
+
+    function selectTopic(topic: string, pushHistory = true) {
+      activeTopic = topic && allTopicSet.has(topic) ? topic : '';
+      topicFilters.forEach((filter) => {
+        filter.setAttribute('aria-pressed', String(filter.dataset.topicFilter === activeTopic));
+      });
+      clearTimeout(timer);
+      ++sequence;
+      input.value = '';
+
+      if (pushHistory) {
+        const nextUrl = activeTopic
+          ? `${location.pathname}?topic=${encodeURIComponent(activeTopic)}`
+          : location.pathname;
+        if (`${location.pathname}${location.search}` !== nextUrl) {
+          history.pushState({ topic: activeTopic }, '', nextUrl);
+        }
+      }
+
+      showFeed(true);
+      if (activeTopic) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+
+    tabs.forEach((tab) =>
+      tab.addEventListener('click', () => {
+        activeFeed = tab.dataset.feed!;
+        tabs.forEach((button) => {
+          const selected = button === tab;
+          button.setAttribute('aria-pressed', String(selected));
+          button.classList.toggle('active', selected);
+          button.classList.toggle('muted', !selected);
+        });
+        clearTimeout(timer);
+        ++sequence;
+        input.value = '';
+        showFeed(true);
+      }),
+    );
+
+    topicFilters.forEach((button) =>
+      button.addEventListener('click', () => {
+        const target = button.dataset.topicFilter!;
+        const nextTopic = activeTopic === target ? '' : target;
+        selectTopic(nextTopic, true);
+      }),
+    );
+
+    clearTopicButtons.forEach((button) =>
+      button.addEventListener('click', () => selectTopic('', true)),
+    );
+
+    topicHeroFollow.addEventListener('click', () => {
+      if (!activeTopic) return;
+      const current = readFollowedTopics();
+      const next = current.includes(activeTopic)
+        ? current.filter((t) => t !== activeTopic)
+        : [...current, activeTopic];
+      writeFollowedTopics(next);
+      syncHeroFollowButton();
+    });
+
+    window.addEventListener('nailong:follow-changed', () => syncHeroFollowButton());
+    window.addEventListener('resize', () => syncTabIndicator(true));
+    window.addEventListener('popstate', () => {
+      const params = new URLSearchParams(location.search);
+      const t = params.get('topic') || '';
+      selectTopic(t, false);
+    });
+
+    function appendText(parent: HTMLElement, text: string) {
+      const parsed = new DOMParser().parseFromString(text, 'text/html');
+      for (const node of parsed.body.childNodes) {
+        if (node instanceof HTMLElement && node.tagName === 'MARK') {
+          const mark = document.createElement('mark');
+          mark.textContent = node.textContent;
+          parent.append(mark);
+        } else {
+          parent.append(document.createTextNode(node.textContent || ''));
+        }
+      }
+    }
+
     async function search() {
-      const current = ++sequence, query = input.value.trim();
-      if (!query) { showFeed(); return; }
-      grid.hidden = true; feedEnd.hidden = true; results.hidden = false; results.replaceChildren();
+      const current = ++sequence;
+      const query = input.value.trim();
+      if (!query) {
+        showFeed();
+        return;
+      }
+      grid.hidden = true;
+      feedEnd.hidden = true;
+      results.hidden = false;
+      results.replaceChildren();
       status.textContent = '正在查找…';
       try {
         const searchModule = '/pagefind/pagefind.js';
         pagefind ??= await import(/* @vite-ignore */ searchModule);
         const found = await pagefind.search(query);
-        const entries = await Promise.all(found.results.slice(0,20).map(r => r.data()));
+        const entries = await Promise.all(found.results.slice(0, 20).map((r) => r.data()));
         if (current !== sequence) return;
-        status.textContent = entries.length ? `找到 ${found.results.length} 篇相关内容` : '没有找到相关内容，试试其他关键词。';
-        entries.forEach(entry => {
-          const container = document.createElement('article'); container.className = 'search-result';
-          const title = document.createElement('a'); title.href = entry.url; title.textContent = entry.meta.title; title.className = 'result-title'; container.append(title);
-          const sections = entry.sub_results?.length ? entry.sub_results.slice(0,3) : [{url:entry.url, title:'', excerpt:entry.excerpt}];
-          sections.forEach(section => { const a = document.createElement('a'); a.href = section.url; a.className = 'result-section'; if(section.title && section.title !== entry.meta.title) { const h = document.createElement('strong'); h.textContent = section.title; a.append(h); } const p = document.createElement('p'); appendText(p, section.excerpt); a.append(p); container.append(a); });
+        status.textContent = entries.length
+          ? `找到 ${found.results.length} 篇相关内容`
+          : '没有找到相关内容，试试其他关键词。';
+        entries.forEach((entry) => {
+          const container = document.createElement('article');
+          container.className = 'search-result';
+          const title = document.createElement('a');
+          title.href = entry.url;
+          title.textContent = entry.meta.title;
+          title.className = 'result-title';
+          container.append(title);
+          const sections = entry.sub_results?.length
+            ? entry.sub_results.slice(0, 3)
+            : [{ url: entry.url, title: '', excerpt: entry.excerpt }];
+          sections.forEach((section) => {
+            const a = document.createElement('a');
+            a.href = section.url;
+            a.className = 'result-section';
+            if (section.title && section.title !== entry.meta.title) {
+              const h = document.createElement('strong');
+              h.textContent = section.title;
+              a.append(h);
+            }
+            const p = document.createElement('p');
+            appendText(p, section.excerpt);
+            a.append(p);
+            container.append(a);
+          });
           results.append(container);
         });
-      } catch { if(current === sequence) status.textContent = import.meta.env.DEV ? '正文搜索在构建后可用：运行 npm run build，再运行 npm run preview。' : '搜索暂时不可用，请稍后重试。'; }
+      } catch {
+        if (current === sequence) {
+          status.textContent = import.meta.env.DEV
+            ? '正文搜索在构建后可用：运行 npm run build，再运行 npm run preview。'
+            : '搜索暂时不可用，请稍后重试。';
+        }
+      }
     }
-    const initialQuery = new URLSearchParams(location.search).get('q');
-    if (initialQuery) { input.value = initialQuery; search(); }
-    input.addEventListener('input', () => { ++sequence; clearTimeout(timer); timer = setTimeout(search, 180); });
-    document.querySelector('.search-form')!.addEventListener('submit', e => { e.preventDefault(); clearTimeout(timer); search(); });
-    document.addEventListener('keydown', e => { const el = e.target as HTMLElement; if(e.key === '/' && !['INPUT','TEXTAREA'].includes(el.tagName) && !el.isContentEditable) { e.preventDefault(); input.focus(); } if(e.key === 'Escape' && document.activeElement === input) { input.value=''; search(); input.blur(); } });
+
+    const initialParams = new URLSearchParams(location.search);
+    const initialQuery = initialParams.get('q');
+    const initialTopic = initialParams.get('topic');
+    if (initialTopic && allTopicSet.has(initialTopic)) {
+      selectTopic(initialTopic, false);
+    } else {
+      syncTabIndicator(true);
+    }
+    if (initialQuery) {
+      input.value = initialQuery;
+      search();
+    }
+
+    input.addEventListener('input', () => {
+      ++sequence;
+      clearTimeout(timer);
+      timer = setTimeout(search, 180);
+    });
+    document.querySelector('.search-form')!.addEventListener('submit', (e) => {
+      e.preventDefault();
+      clearTimeout(timer);
+      search();
+    });
+    document.addEventListener('keydown', (e) => {
+      const el = e.target as HTMLElement;
+      if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(el.tagName) && !el.isContentEditable) {
+        e.preventDefault();
+        input.focus();
+      }
+      if (e.key === 'Escape') {
+        if (document.activeElement === input) {
+          input.value = '';
+          search();
+          input.blur();
+        } else if (activeTopic && document.querySelector<HTMLElement>('#mcp-modal')?.hidden) {
+          selectTopic('', true);
+        }
+      }
+    });
   </script>
 </Layout>
