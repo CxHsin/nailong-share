@@ -203,3 +203,45 @@ def test_asr_chunk_splitter_and_ahash(tmp_path: Path):
     assert r"\textbf{BM25 + RRF}" in tex
     assert r"\texttt{qwen3-vl-plus}" in tex
     assert r"100\%" in tex
+
+
+def test_canonical_urls_idempotency_and_crash_recovery(tmp_path: Path):
+    from app.db import (
+        delete_job_record,
+        find_existing_job,
+        reconcile_interrupted_jobs,
+        update_job_fields,
+    )
+    from app.models import JobStatus
+
+    b = resolve_adapter("https://www.bilibili.com/video/BV1w6mQz9ECM/?vd_source=abc&spm_id_from=333")
+    assert b.normalize_url("https://www.bilibili.com/video/BV1w6mQz9ECM/?vd_source=abc") == "https://www.bilibili.com/video/BV1w6mQz9ECM/"
+    assert b.normalize_url("https://www.bilibili.com/video/BV1w6mQz9ECM/?p=2&vd_source=abc") == "https://www.bilibili.com/video/BV1w6mQz9ECM/?p=2"
+
+    y = resolve_adapter("https://youtu.be/dQw4w9WgXcQ?si=xyz&t=42")
+    assert y.normalize_url("https://youtu.be/dQw4w9WgXcQ?si=xyz&t=42") == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+    db_file = tmp_path / "recovery.db"
+    init_db(db_file)
+    canonical = "https://www.bilibili.com/video/BV1w6mQz9ECM/"
+    create_job_record("j1", canonical, "bilibili", False, 6, {"mode": "illustrated_transcript"}, db_path=db_file)
+    update_job_fields("j1", status=JobStatus.RUNNING.value, current_step="transcribe", db_path=db_file)
+    update_step_run("j1", "probe", status="done", db_path=db_file)
+    update_step_run("j1", "transcribe", status="running", db_path=db_file)
+
+    # Idempotency lookup matches same URL+mode, ignores different mode
+    assert find_existing_job(canonical, "illustrated_transcript", db_path=db_file) is not None
+    assert find_existing_job(canonical, "structured_notes", db_path=db_file) is None
+
+    # Crash recovery reconciles stale running job while preserving completed probe step
+    recovered = reconcile_interrupted_jobs(db_path=db_file)
+    assert recovered == 1
+    j1 = get_job_record("j1", db_path=db_file)
+    assert j1 is not None and j1.status == JobStatus.FAILED
+    step_statuses = {s.step_name: s.status for s in j1.steps}
+    assert step_statuses["probe"] == "done"
+    assert step_statuses["transcribe"] == "failed"
+
+    # Delete removes record cleanly
+    assert delete_job_record("j1", db_path=db_file) is True
+    assert get_job_record("j1", db_path=db_file) is None

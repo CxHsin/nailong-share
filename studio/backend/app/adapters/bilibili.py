@@ -85,20 +85,25 @@ class BilibiliAdapter(YtDlpAdapterBase):
     platform = "bilibili"
     preferred_sub_langs = ("zh-Hans", "zh-CN", "zh", "ai-zh")
 
-    _BV_RE = re.compile(r"^BV[0-9A-Za-z]{10}$")
+    _BV_RE = re.compile(r"(BV[0-9A-Za-z]{10})")
 
     def can_handle(self, url: str) -> bool:
         u = url.strip()
         return (
             "bilibili.com" in u.lower()
             or "b23.tv" in u.lower()
-            or bool(self._BV_RE.match(u))
+            or bool(re.fullmatch(r"BV[0-9A-Za-z]{10}", u))
         )
 
     def normalize_url(self, url: str) -> str:
         u = url.strip()
-        if self._BV_RE.match(u):
-            return f"https://www.bilibili.com/video/{u}/"
+        # Canonicalize tracking params (?vd_source=..., ?spm_id_from=...) while preserving multi-part ?p=N
+        m = self._BV_RE.search(u)
+        if m:
+            bv = m.group(1)
+            p_match = re.search(r"[?&]p=(\d+)", u)
+            suffix = f"?p={p_match.group(1)}" if p_match and p_match.group(1) != "1" else ""
+            return f"https://www.bilibili.com/video/{bv}/{suffix}"
         return u
 
     def _extract_formats(

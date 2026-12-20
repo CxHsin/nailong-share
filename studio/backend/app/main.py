@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import uuid
 from pathlib import Path
 from typing import AsyncGenerator
@@ -22,9 +23,12 @@ from .config import (
 )
 from .db import (
     create_job_record,
+    delete_job_record,
+    find_existing_job,
     get_job_record,
     init_db,
     list_job_records,
+    reconcile_interrupted_jobs,
     update_job_fields,
 )
 from .models import (
@@ -42,6 +46,7 @@ from .models import (
 from .pipeline import engine, publish_job_to_nailong_share
 
 init_db()
+reconcile_interrupted_jobs()
 
 app = FastAPI(
     title="Nailong Publisher API",
@@ -89,10 +94,29 @@ async def create_job(req: CreateJobRequest) -> JobDetail:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    canonical_url = adapter.normalize_url(req.url)
+
+    # Idempotency guard: prevent duplicate jobs for the same (canonical_url, mode)
+    if not req.force_new:
+        existing = find_existing_job(canonical_url, req.mode)
+        if existing:
+            if existing.status in (
+                JobStatus.RUNNING,
+                JobStatus.PENDING,
+                JobStatus.WAITING_REVIEW,
+                JobStatus.READY,
+                JobStatus.PUBLISHED,
+            ):
+                return existing
+            if existing.status == JobStatus.FAILED:
+                if not engine.is_running(existing.id):
+                    engine.resume_job(existing.id)
+                return get_job_record(existing.id) or existing
+
     job_id = uuid.uuid4().hex[:10]
     job = create_job_record(
         job_id=job_id,
-        url=adapter.normalize_url(req.url),
+        url=canonical_url,
         platform=adapter.platform,
         pause_for_review=req.pause_for_review,
         max_figures=req.max_figures,
@@ -240,6 +264,37 @@ async def retry_step(job_id: str, step_name: str) -> dict[str, object]:
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "retrying", "from_step": step.value}
+
+
+@app.post("/api/jobs/{job_id}/resume")
+async def resume_job(job_id: str) -> dict[str, object]:
+    if not get_job_record(job_id):
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    try:
+        engine.resume_job(job_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "resumed", "job_id": job_id}
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+async def cancel_job(job_id: str) -> dict[str, object]:
+    if not get_job_record(job_id):
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    cancelled_live = engine.cancel_job(job_id)
+    return {"status": "cancelled", "cancelled_live_task": cancelled_live}
+
+
+@app.delete("/api/jobs/{job_id}")
+async def delete_job(job_id: str) -> dict[str, object]:
+    if not get_job_record(job_id):
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    engine.cancel_job(job_id)
+    deleted = delete_job_record(job_id)
+    job_dir = JOBS_DIR / job_id
+    if job_dir.is_dir():
+        shutil.rmtree(job_dir, ignore_errors=True)
+    return {"status": "deleted", "deleted": deleted, "job_id": job_id}
 
 
 @app.post("/api/jobs/{job_id}/publish")

@@ -149,6 +149,7 @@ class CreateJobRequest(BaseModel):
     mode: str = Field(default="illustrated_transcript", pattern=r"^(illustrated_transcript|structured_notes)$")
     pause_for_review: bool = False
     max_figures: int = Field(default=8, ge=1, le=20)
+    force_new: bool = False
     text_model: str | None = None
     vision_model: str | None = None
 

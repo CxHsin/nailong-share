@@ -385,6 +385,46 @@ export function App() {
     refreshActiveJob(activeJob.id);
   };
 
+  const handleResumeJob = async (jobId: string) => {
+    const r = await fetch(`/api/jobs/${jobId}/resume`, { method: 'POST' });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({ detail: '续跑失败' }));
+      alert(err.detail);
+      return;
+    }
+    if (activeJobId === jobId) {
+      refreshActiveJob(jobId);
+    } else {
+      navigateJob(jobId);
+    }
+  };
+
+  const handleCancelJob = async (jobId: string) => {
+    const r = await fetch(`/api/jobs/${jobId}/cancel`, { method: 'POST' });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({ detail: '取消失败' }));
+      alert(err.detail);
+      return;
+    }
+    await refreshJobs();
+    if (activeJobId === jobId) refreshActiveJob(jobId);
+  };
+
+  const handleDeleteJob = async (jobId: string, title: string) => {
+    if (!window.confirm(`确定删除任务「${title}」及其本地缓存文件吗？`)) return;
+    const r = await fetch(`/api/jobs/${jobId}`, { method: 'DELETE' });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({ detail: '删除失败' }));
+      alert(err.detail);
+      return;
+    }
+    if (activeJobId === jobId) {
+      navigateHome();
+    } else {
+      refreshJobs();
+    }
+  };
+
   const updateSlotLocal = (slotId: string, patch: Partial<FrameSlot>) => {
     setHasUnsavedFrameEdits(true);
     setSlots((prev) => prev.map((s) => (s.slot_id === slotId ? { ...s, ...patch } : s)));
@@ -741,6 +781,24 @@ export function App() {
                         </div>
 
                         <div className="card-actions">
+                          {(job.status === 'running' || job.status === 'pending') && (
+                            <button
+                              type="button"
+                              className="card-action-link"
+                              onClick={() => handleCancelJob(job.id)}
+                            >
+                              取消
+                            </button>
+                          )}
+                          {job.status === 'failed' && (
+                            <button
+                              type="button"
+                              className="card-action-link"
+                              onClick={() => handleResumeJob(job.id)}
+                            >
+                              断点续跑
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="card-action-link"
@@ -758,6 +816,14 @@ export function App() {
                               PDF ↗
                             </a>
                           )}
+                          <button
+                            type="button"
+                            className="card-action-link"
+                            style={{ opacity: 0.65 }}
+                            onClick={() => handleDeleteJob(job.id, job.title)}
+                          >
+                            删除
+                          </button>
                         </div>
                       </div>
                     </article>
@@ -790,13 +856,22 @@ export function App() {
                     </span>
                   )}
                 </span>
-                <button
-                  type="button"
-                  className="text-toggle-btn"
-                  onClick={() => setShowPipelinePanel((v) => !v)}
-                >
-                  {showPipelinePanel ? '收起详情' : '查看详情'}
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="text-toggle-btn"
+                    onClick={() => setShowPipelinePanel((v) => !v)}
+                  >
+                    {showPipelinePanel ? '收起详情' : '查看详情'}
+                  </button>
+                  <button
+                    type="button"
+                    className="figure-chip-btn"
+                    onClick={() => handleCancelJob(activeJob.id)}
+                  >
+                    取消任务
+                  </button>
+                </div>
               </div>
               <div className="live-progress-track">
                 <div className="live-progress-fill" style={{ width: `${progressPct}%` }} />
@@ -818,10 +893,22 @@ export function App() {
                     <span>预估 ¥{activeJob.total_cost_cny.toFixed(4)}</span>
                   </div>
                 </div>
-                <span className={`status-chip ${(STATUS_BADGE[activeJob.status] ?? {}).cls ?? ''}`}>
-                  <span className="dot" />
-                  {(STATUS_BADGE[activeJob.status] ?? { label: activeJob.status }).label}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  {activeJob.status === 'failed' && (
+                    <button
+                      type="button"
+                      className="pill-primary"
+                      style={{ height: 32, padding: '0 14px', fontSize: 12.5 }}
+                      onClick={() => handleResumeJob(activeJob.id)}
+                    >
+                      断点续跑
+                    </button>
+                  )}
+                  <span className={`status-chip ${(STATUS_BADGE[activeJob.status] ?? {}).cls ?? ''}`}>
+                    <span className="dot" />
+                    {(STATUS_BADGE[activeJob.status] ?? { label: activeJob.status }).label}
+                  </span>
+                </div>
               </div>
 
               <div className="stepper-grid">

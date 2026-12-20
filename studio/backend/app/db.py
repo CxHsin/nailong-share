@@ -309,3 +309,61 @@ def list_job_records(limit: int = 30, db_path: Path = DB_PATH) -> list[JobDetail
             ).fetchall()
             results.append(_row_to_job(row, step_rows))
         return results
+
+
+def find_existing_job(
+    canonical_url: str,
+    mode: str,
+    db_path: Path = DB_PATH,
+) -> JobDetail | None:
+    """Idempotency lookup: match most recent job by normalized URL + output mode."""
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM jobs WHERE url = ? ORDER BY created_at DESC",
+            (canonical_url,),
+        ).fetchall()
+        for row in rows:
+            cfg = json.loads(row["config_json"] or "{}")
+            row_mode = str(cfg.get("mode") or "illustrated_transcript")
+            if row_mode == mode:
+                step_rows = conn.execute(
+                    "SELECT * FROM step_runs WHERE job_id = ?", (row["id"],)
+                ).fetchall()
+                return _row_to_job(row, step_rows)
+    return None
+
+
+def reconcile_interrupted_jobs(db_path: Path = DB_PATH) -> int:
+    """Startup crash recovery: convert stale running/pending jobs left by process exit into resumable failed state."""
+    now = utc_now()
+    recovery_msg = "服务重启或异常中断（已完成步骤缓存已保留，点击「断点续跑」即可从当前步继续）"
+    with _connect(db_path) as conn:
+        stale_rows = conn.execute(
+            "SELECT id, current_step FROM jobs WHERE status IN (?, ?)",
+            (JobStatus.RUNNING.value, JobStatus.PENDING.value),
+        ).fetchall()
+        for row in stale_rows:
+            job_id = row["id"]
+            cur_step = row["current_step"] or STEP_ORDER[0].value
+            conn.execute(
+                "UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?",
+                (JobStatus.FAILED.value, now, job_id),
+            )
+            conn.execute(
+                """
+                UPDATE step_runs
+                SET status = 'failed', error_message = ?, updated_at = ?
+                WHERE job_id = ? AND (status = 'running' OR step_name = ?)
+                  AND status != 'done'
+                """,
+                (recovery_msg, now, job_id, cur_step),
+            )
+        return len(stale_rows)
+
+
+def delete_job_record(job_id: str, db_path: Path = DB_PATH) -> bool:
+    with _connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("DELETE FROM step_runs WHERE job_id = ?", (job_id,))
+        cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        return cur.rowcount > 0

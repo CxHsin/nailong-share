@@ -66,6 +66,33 @@ class PipelineEngine:
         task = asyncio.create_task(self._run_pipeline(job_id, from_step=from_step))
         self._tasks[job_id] = task
 
+    def is_running(self, job_id: str) -> bool:
+        t = self._tasks.get(job_id)
+        return bool(t and not t.done())
+
+    def cancel_job(self, job_id: str) -> bool:
+        task = self._tasks.get(job_id)
+        cancelled_live = False
+        if task and not task.done():
+            task.cancel()
+            cancelled_live = True
+        cur = get_job_record(job_id)
+        if cur and cur.status in (JobStatus.RUNNING, JobStatus.PENDING):
+            failing_step = cur.current_step or StepName.PROBE.value
+            update_step_run(
+                job_id,
+                failing_step,
+                status="failed",
+                error_message="任务已被用户取消（已完成步骤缓存已保留，可随时断点续跑）",
+            )
+            update_job_fields(job_id, status=JobStatus.FAILED.value)
+            self.emit(job_id, "status", {"status": JobStatus.FAILED.value, "message": "任务已取消"})
+        return cancelled_live
+
+    def resume_job(self, job_id: str) -> None:
+        """Resume from the first incomplete step without re-running completed checkpoints."""
+        self.start_job(job_id, from_step=None)
+
     def apply_human_review(
         self,
         job_id: str,
@@ -245,6 +272,19 @@ class PipelineEngine:
             log("[engine] Pipeline completed! Ready for PDF inspection and one-click publishing.")
             self.emit(job_id, "status", {"status": JobStatus.READY.value})
 
+        except asyncio.CancelledError:
+            cur = get_job_record(job_id)
+            failing_step = cur.current_step if cur and cur.current_step else StepName.PROBE.value
+            update_step_run(
+                job_id,
+                failing_step,
+                status="failed",
+                error_message="任务已被用户取消（已完成步骤缓存已保留，可随时断点续跑）",
+            )
+            update_job_fields(job_id, status=JobStatus.FAILED.value)
+            log(f"[cancel] Step '{failing_step}' cancelled by user.")
+            self.emit(job_id, "status", {"status": JobStatus.FAILED.value, "message": "任务已取消"})
+            raise
         except Exception as exc:
             err_msg = str(exc)
             cur = get_job_record(job_id)
