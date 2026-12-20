@@ -1,3 +1,44 @@
+/* Self-hosted Charter and Source Han Serif SC — 1:1 identical to Nailong Share */
+@font-face {
+  font-family: 'Charter';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/charter-regular.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Charter';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/charter-bold.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Charter';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/charter-italic.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Charter';
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/charter-bold-italic.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Source Han Serif';
+  font-style: normal;
+  font-weight: 250 900;
+  font-display: swap;
+  src: url('/fonts/source-han-serif-sc-variable.woff2') format('woff2');
+}
+
 /* 1:1 visual design tokens matching Nailong Share (Medium-editorial dark/light system) */
 :root {
   color-scheme: dark;
@@ -35,7 +76,11 @@
 }
 
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+html {
+  scroll-behavior: smooth;
+  scrollbar-gutter: stable;
+  overflow-y: scroll;
+}
 body {
   margin: 0;
   background: var(--bg);
@@ -1419,7 +1464,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .env-pill.ok { color: var(--ok); }
 .env-pill.err { color: var(--err); }
 
-/* Settings Modal — 1:1 Match with Nailong Share McpModal.astro */
+/* Magpie / Linear-style 2-Pane Settings Modal */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -1428,47 +1473,187 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   place-items: center;
   padding: 20px;
   background: rgba(0, 0, 0, 0.56);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
-.modal-dialog {
+.settings-shell {
   width: 100%;
-  max-width: 540px;
-  max-height: 90vh;
-  overflow-y: auto;
+  max-width: 740px;
+  height: min(540px, 86vh);
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
   background: var(--bg);
   color: var(--ink);
   border: 1px solid var(--line);
   border-radius: 16px;
-  padding: 24px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.45);
 }
 
-.modal-header {
+@media (max-width: 640px) {
+  .settings-shell {
+    grid-template-columns: 1fr;
+    height: min(640px, 90vh);
+  }
+}
+
+.settings-sidebar {
+  background: var(--surface);
+  border-right: 1px solid var(--soft-line);
+  padding: 20px 12px;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--soft-line);
+  flex-direction: column;
+  gap: 4px;
 }
 
-.modal-header h2 {
+.settings-sidebar-title {
+  padding: 0 10px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+}
+
+.settings-nav-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: var(--muted);
+  text-align: left;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.settings-nav-btn svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.settings-nav-btn:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.settings-nav-btn.active {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--bg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.settings-nav-btn.active svg { opacity: 1; }
+
+.settings-content-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.settings-pane-header {
+  padding: 18px 24px 14px;
+  border-bottom: 1px solid var(--soft-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-pane-header h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
 }
 
-.modal-subtitle {
-  margin: 4px 0 0;
+.settings-pane-header p {
+  margin: 3px 0 0;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--faint);
+}
+
+.settings-pane-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 24px 20px;
+}
+
+.settings-pane-footer {
+  padding: 14px 24px;
+  border-top: 1px solid var(--soft-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--bg);
+}
+
+.settings-group {
+  border: 1px solid var(--soft-line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+  margin-bottom: 14px;
+}
+
+.settings-row {
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-bottom: 1px solid var(--soft-line);
+}
+
+.settings-row:last-child { border-bottom: 0; }
+
+.settings-row-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.settings-row-sub {
+  font-size: 11.5px;
+  color: var(--faint);
+  margin-top: 2px;
+}
+
+.settings-inline-input {
+  width: 220px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.settings-inline-input:focus {
+  outline: none;
+  border-color: var(--muted);
+}
+
+.env-diag-path {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--faint);
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .modal-field {
   margin-top: 14px;
 }
+
+.modal-field:first-child { margin-top: 0; }
 
 .modal-field label {
   display: block;
@@ -1482,13 +1667,4 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   margin: 5px 0 0;
   font-size: 11.5px;
   color: var(--faint);
-}
-
-.modal-footer {
-  margin-top: 22px;
-  padding-top: 16px;
-  border-top: 1px solid var(--soft-line);
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
 }

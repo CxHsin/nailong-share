@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Callable
 
 from ..adapters.base import format_timestamp
 from ..llm import OpenAICompatClient, UsageAccumulator
-from ..llm.prompts import STRUCTURED_NOTES_SYSTEM_PROMPT, TRANSCRIPT_EDIT_SYSTEM_PROMPT
+from ..llm.prompts import (
+    GLOBAL_META_SYNTHESIS_PROMPT,
+    STRUCTURED_NOTES_SYSTEM_PROMPT,
+    TRANSCRIPT_EDIT_SYSTEM_PROMPT,
+)
 from ..models import (
     DraftArtifact,
     DraftSection,
@@ -16,9 +21,66 @@ from ..models import (
 )
 
 
+def _sanitize_inline_markdown(text: str) -> str:
+    """Fix unbalanced backticks or ** markers emitted by LLMs so rendering never corrupts."""
+    s = text.strip()
+    if s.count("`") % 2 != 0:
+        # Remove stray solitary backticks instead of corrupting the rest of the paragraph
+        s = s.replace("`", "")
+    if s.count("**") % 2 != 0:
+        s = s.replace("**", "")
+    return s
+
+
+def _clamp_time_range(
+    raw_start: object,
+    raw_end: object,
+    chunk_start: float,
+    chunk_end: float,
+) -> tuple[float, float]:
+    """Clamp LLM-emitted timestamps strictly into the current chunk's absolute time window."""
+    try:
+        s = float(raw_start) if raw_start is not None else chunk_start
+    except (TypeError, ValueError):
+        s = chunk_start
+    try:
+        e = float(raw_end) if raw_end is not None else chunk_end
+    except (TypeError, ValueError):
+        e = chunk_end
+
+    # Detect relative-to-chunk timestamps (e.g., 34s inside a chunk starting at 3000s)
+    chunk_span = max(chunk_end - chunk_start, 10.0)
+    if chunk_start > 120.0 and s < chunk_start - 30.0 and s <= chunk_span + 30.0:
+        s = chunk_start + s
+        if e < chunk_start - 30.0 and e <= chunk_span + 30.0:
+            e = chunk_start + e
+
+    s = max(chunk_start, min(chunk_end, s))
+    e = max(s + 5.0, min(chunk_end, e))
+    if e <= s:
+        s, e = chunk_start, max(chunk_end, chunk_start + 5.0)
+    return round(s, 2), round(e, 2)
+
+
+def _trim_to_sentence(text: str, max_len: int = 130) -> str:
+    """Trim cleanly on sentence punctuation; never cut mid-clause or leave unclosed brackets."""
+    clean = re.sub(r"\s+", " ", text).strip()
+    if len(clean) <= max_len:
+        return clean
+    candidate = clean[:max_len]
+    min_cut = max(8, max_len // 3)
+    for sep in ("。", "！", "？", ".", "!", "?"):
+        idx = candidate.rfind(sep)
+        if idx >= min_cut:
+            return candidate[: idx + 1]
+    # Remove any unclosed trailing bracket segment (e.g. "（RL、分布式")
+    candidate = re.sub(r"[（(\[【][^）)\]】]*$", "", candidate)
+    return candidate.rstrip("（([【，,、；;：: ") + "。"
+
+
 def _chunk_cues(
     cues: list[TranscriptCue],
-    max_cues_per_chunk: int = 180,
+    max_cues_per_chunk: int = 200,
     max_window_sec: float = 900.0,
 ) -> list[list[TranscriptCue]]:
     if not cues:
@@ -44,7 +106,9 @@ def _chunk_cues(
 def _format_cues_for_prompt(cues: list[TranscriptCue]) -> str:
     lines = []
     for c in cues:
-        lines.append(f"[{format_timestamp(c.start_sec)}-{format_timestamp(c.end_sec)}] {c.text}")
+        lines.append(
+            f"[{format_timestamp(c.start_sec)}-{format_timestamp(c.end_sec)} | {int(c.start_sec)}s-{int(c.end_sec)}s] {c.text}"
+        )
     return "\n".join(lines)
 
 
@@ -80,17 +144,22 @@ async def run_edit(
     sec_counter = 0
     fig_counter = 0
     per_chunk_fig_budget = max(1, (max_figures + len(chunks) - 1) // len(chunks))
+    prev_heading = ""
 
     for idx, chunk in enumerate(chunks, start=1):
-        start_ts = format_timestamp(chunk[0].start_sec)
-        end_ts = format_timestamp(chunk[-1].end_sec)
+        chunk_start = chunk[0].start_sec
+        chunk_end = max(chunk[-1].end_sec, chunk_start + 5.0)
+        start_ts = format_timestamp(chunk_start)
+        end_ts = format_timestamp(chunk_end)
         log(f"[edit] Chunk {idx}/{len(chunks)} ({start_ts} - {end_ts}, {len(chunk)} cues)...")
 
+        prev_ctx = f"上一分段末尾章节标题：{prev_heading}\n" if prev_heading else ""
         user_prompt = (
             f"视频标题：{meta.title}\n"
             f"视频作者：{meta.channel}\n"
-            f"当前分段：第 {idx}/{len(chunks)} 段（时间范围 {start_ts} -- {end_ts}）\n"
-            f"本段最多建议配图数：{per_chunk_fig_budget}\n\n"
+            f"当前分段：第 {idx}/{len(chunks)} 段（绝对时间范围 {start_ts} -- {end_ts}，即 {int(chunk_start)}s -- {int(chunk_end)}s）\n"
+            f"{prev_ctx}"
+            f"本段最多划分 2 个简体中文章节，最多建议配图数：{per_chunk_fig_budget}\n\n"
             f"原始时间戳字幕如下：\n{_format_cues_for_prompt(chunk)}"
         )
 
@@ -116,11 +185,17 @@ async def run_edit(
         raw_sections = parsed.get("sections") or []
         for raw_sec in raw_sections:
             sec_counter += 1
-            s_start = float(raw_sec.get("start_sec") or chunk[0].start_sec)
-            s_end = float(raw_sec.get("end_sec") or chunk[-1].end_sec)
-            if s_end < s_start:
-                s_end = max(s_start + 5.0, chunk[-1].end_sec)
-            paragraphs = [str(p).strip() for p in (raw_sec.get("paragraphs") or []) if str(p).strip()]
+            s_start, s_end = _clamp_time_range(
+                raw_sec.get("start_sec"),
+                raw_sec.get("end_sec"),
+                chunk_start,
+                chunk_end,
+            )
+            paragraphs = [
+                _sanitize_inline_markdown(str(p))
+                for p in (raw_sec.get("paragraphs") or [])
+                if str(p).strip()
+            ]
             if not paragraphs:
                 continue
 
@@ -129,30 +204,38 @@ async def run_edit(
                 if fig_counter >= max_figures:
                     break
                 fig_counter += 1
-                f_start = float(raw_fig.get("start_sec") or s_start)
-                f_end = float(raw_fig.get("end_sec") or min(f_start + 15.0, s_end))
-                if f_end <= f_start:
-                    f_end = f_start + 8.0
+                f_start, f_end = _clamp_time_range(
+                    raw_fig.get("start_sec"),
+                    raw_fig.get("end_sec"),
+                    s_start,
+                    s_end,
+                )
                 fig_reqs.append(
                     FigureRequest(
                         slot_id=f"fig_{fig_counter:02d}",
-                        start_sec=max(0.0, f_start),
+                        start_sec=f_start,
                         end_sec=f_end,
                         reason=str(raw_fig.get("reason") or "").strip(),
-                        caption_draft=str(raw_fig.get("caption_draft") or raw_sec.get("heading") or "视频画面").strip(),
+                        caption_draft=str(
+                            raw_fig.get("caption_draft") or raw_sec.get("heading") or "视频画面"
+                        ).strip(),
                     )
                 )
 
+            heading = _sanitize_inline_markdown(str(raw_sec.get("heading") or f"第 {sec_counter} 节"))
+            prev_heading = heading
             all_sections.append(
                 DraftSection(
                     section_id=f"sec_{sec_counter:02d}",
-                    heading=str(raw_sec.get("heading") or f"第 {sec_counter} 节").strip(),
-                    start_sec=max(0.0, s_start),
+                    heading=heading,
+                    start_sec=s_start,
                     end_sec=s_end,
                     time_range=f"{format_timestamp(s_start)}--{format_timestamp(s_end)}",
                     paragraphs=paragraphs,
                     editor_notes=[
-                        str(n).strip() for n in (raw_sec.get("editor_notes") or []) if str(n).strip()
+                        _sanitize_inline_markdown(str(n))
+                        for n in (raw_sec.get("editor_notes") or [])
+                        if str(n).strip()
                     ],
                     figure_requests=fig_reqs,
                 )
@@ -161,10 +244,40 @@ async def run_edit(
     if not all_sections:
         raise RuntimeError("模型未返回有效精读章节，请重试本步骤。")
 
+    # Global synthesis pass for clean, complete, non-truncated description & deduplicated tags
+    final_description = _trim_to_sentence(descriptions[0]) if descriptions else f"围绕《{meta.title}》整理的精读笔记。"
+    final_tags = tags_seen[:5]
+
+    if len(chunks) > 1 or len(final_description) > 115 or final_description.startswith("本段"):
+        try:
+            outline_str = "\n".join(f"- {s.heading} ({s.time_range})" for s in all_sections)
+            synth_prompt = (
+                f"文章标题：{meta.title}\n"
+                f"作者：{meta.channel}\n"
+                f"全部章节目录：\n{outline_str}\n\n"
+                f"各分段摘要：\n" + "\n".join(f"- {d}" for d in descriptions)
+            )
+            synth_out, synth_usage = await llm_client.chat_json(
+                system_prompt=GLOBAL_META_SYNTHESIS_PROMPT,
+                user_content=synth_prompt,
+                model=text_model,
+                temperature=0.2,
+            )
+            usage_acc.add(synth_usage)
+            if synth_out.get("description"):
+                final_description = _trim_to_sentence(str(synth_out["description"]), max_len=140)
+            if synth_out.get("tags"):
+                cleaned_tags = [str(t).strip() for t in synth_out["tags"] if str(t).strip()]
+                if cleaned_tags:
+                    final_tags = cleaned_tags[:5]
+            log(f"[edit] Global description & tags synthesized cleanly ({len(final_description)} chars).")
+        except Exception as exc:
+            log(f"[edit] Global meta synthesis skipped ({exc}); using clean sentence-trimmed summary.")
+
     draft = DraftArtifact(
         title=meta.title,
-        description=" ".join(descriptions[:2]).strip()[:180] or f"围绕《{meta.title}》整理的笔记。",
-        suggested_tags=tags_seen[:6],
+        description=final_description,
+        suggested_tags=final_tags,
         sections=all_sections,
     )
     out_file = job_dir / "03_draft.json"

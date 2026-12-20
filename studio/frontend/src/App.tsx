@@ -135,9 +135,9 @@ export function App() {
   const [publishing, setPublishing] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
-  // Settings Modal state
+  // Settings Modal state (Magpie-style 2-pane settings)
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsAdvancedOpen, setSettingsAdvancedOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'models' | 'sources' | 'publish' | 'env'>('models');
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [settingsForm, setSettingsForm] = useState({
@@ -171,8 +171,6 @@ export function App() {
         vision_model: 'gpt-4o-mini',
         asr_model: 'whisper-1',
       }));
-    } else {
-      setSettingsAdvancedOpen(true);
     }
   };
 
@@ -1415,217 +1413,298 @@ export function App() {
             if (e.target === e.currentTarget) setSettingsOpen(false);
           }}
         >
-          <form className="modal-dialog" onSubmit={handleSaveSettings}>
-            <header className="modal-header">
-              <div>
-                <h2>模型与本机配置（BYOK）</h2>
-                <p className="modal-subtitle">
-                  全部配置仅保存在本机 workspace/settings.json，不会上传云端。
-                </p>
-              </div>
+          <form className="settings-shell" onSubmit={handleSaveSettings}>
+            <aside className="settings-sidebar" aria-label="设置分类">
+              <div className="settings-sidebar-title">设置</div>
               <button
                 type="button"
-                className="icon-button"
-                onClick={() => setSettingsOpen(false)}
-                aria-label="关闭设置"
+                className={`settings-nav-btn ${settingsTab === 'models' ? 'active' : ''}`}
+                onClick={() => setSettingsTab('models')}
               >
-                ✕
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
+                </svg>
+                <span>模型服务</span>
               </button>
-            </header>
+              <button
+                type="button"
+                className={`settings-nav-btn ${settingsTab === 'sources' ? 'active' : ''}`}
+                onClick={() => setSettingsTab('sources')}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <rect x="2" y="4" width="20" height="16" rx="2" />
+                  <path d="M10 9l5 3-5 3V9z" />
+                </svg>
+                <span>平台与字幕</span>
+              </button>
+              <button
+                type="button"
+                className={`settings-nav-btn ${settingsTab === 'publish' ? 'active' : ''}`}
+                onClick={() => setSettingsTab('publish')}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13" />
+                </svg>
+                <span>站点发布</span>
+              </button>
+              <button
+                type="button"
+                className={`settings-nav-btn ${settingsTab === 'env' ? 'active' : ''}`}
+                onClick={() => {
+                  refreshHealth();
+                  setSettingsTab('env');
+                }}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+                </svg>
+                <span>环境诊断</span>
+              </button>
+            </aside>
 
-            {health && (
-              <div className="modal-field">
-                <label>本机工具链检测</label>
-                <div className="env-pills">
-                  {Object.entries(health.toolchain).map(([k, v]) => (
-                    <span key={k} className={`env-pill ${v.available ? 'ok' : 'err'}`}>
-                      {k}: {v.available ? 'OK' : '未配置'}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="modal-field">
-              <label>1. 选择模型服务商（一键自动配置推荐模型）</label>
-              <div className="preset-grid">
-                <button
-                  type="button"
-                  className={`preset-btn ${activePreset === 'dashscope' ? 'active' : ''}`}
-                  onClick={() => applyProviderPreset('dashscope')}
-                >
-                  <div className="preset-title">阿里云百炼 ★</div>
-                  <div className="preset-sub">千问全套 · 零登录云端 ASR</div>
-                </button>
-                <button
-                  type="button"
-                  className={`preset-btn ${activePreset === 'openai' ? 'active' : ''}`}
-                  onClick={() => applyProviderPreset('openai')}
-                >
-                  <div className="preset-title">OpenAI 官方</div>
-                  <div className="preset-sub">gpt-4o-mini · 标准接口</div>
-                </button>
-                <button
-                  type="button"
-                  className={`preset-btn ${activePreset === 'custom' ? 'active' : ''}`}
-                  onClick={() => applyProviderPreset('custom')}
-                >
-                  <div className="preset-title">自定义兼容</div>
-                  <div className="preset-sub">OpenRouter / 硅基流动等</div>
-                </button>
-              </div>
-            </div>
-
-            <div className="modal-field">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <label style={{ margin: 0 }}>2. 填入 API Key（只需填这一项即可开用）</label>
-                {activePreset === 'dashscope' && (
-                  <a
-                    href="https://bailian.console.aliyun.com/?apiKey=1#/api-key"
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ fontSize: 12, color: 'var(--accent)' }}
-                  >
-                    获取百炼 Key ↗
-                  </a>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  className="field-input"
-                  type="password"
-                  placeholder={publicSettings?.api_key_configured ? '已配置（留空保持不变）' : '粘贴 sk-...'}
-                  value={settingsForm.api_key}
-                  onChange={(e) => {
-                    setTestResult(null);
-                    setSettingsForm({ ...settingsForm, api_key: e.target.value });
-                  }}
-                />
-                <button
-                  type="button"
-                  className="pill-secondary"
-                  style={{ height: 38, flexShrink: 0 }}
-                  disabled={testingConn}
-                  onClick={handleTestConnection}
-                >
-                  {testingConn ? '测试中…' : '测试连接'}
-                </button>
-              </div>
-              {testResult && (
-                <div className={`test-result ${testResult.ok ? 'ok' : 'err'}`}>
-                  {testResult.ok ? '✓ ' : '✕ '}
-                  {testResult.message}
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              className="settings-accordion-btn"
-              onClick={() => setSettingsAdvancedOpen((v) => !v)}
-            >
-              <span>高级配置：自定义模型、可选 B 站 Cookie 与发布路径</span>
-              <span>{settingsAdvancedOpen ? '收起 ▴' : '展开 ▾'}</span>
-            </button>
-
-            {settingsAdvancedOpen && (
-              <div style={{ paddingTop: 4 }}>
-                <div className="modal-field">
-                  <label>API Base URL</label>
-                  <input
-                    className="field-input"
-                    value={settingsForm.base_url}
-                    onChange={(e) => setSettingsForm({ ...settingsForm, base_url: e.target.value })}
-                  />
-                </div>
-
-                <div className="field-grid" style={{ marginTop: 14 }}>
-                  <div>
-                    <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--muted)', marginBottom: 6 }}>
-                      精读文本模型
-                    </label>
-                    <input
-                      className="field-input"
-                      value={settingsForm.text_model}
-                      onChange={(e) => setSettingsForm({ ...settingsForm, text_model: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--muted)', marginBottom: 6 }}>
-                      VLM 视觉审帧模型
-                    </label>
-                    <input
-                      className="field-input"
-                      value={settingsForm.vision_model}
-                      onChange={(e) => setSettingsForm({ ...settingsForm, vision_model: e.target.value })}
-                    />
-                  </div>
-                </div>
-
-                <div className="modal-field">
-                  <label>云端语音转写模型（零登录兜底）</label>
-                  <input
-                    className="field-input"
-                    value={settingsForm.asr_model}
-                    onChange={(e) => setSettingsForm({ ...settingsForm, asr_model: e.target.value })}
-                  />
-                </div>
-
-                <div className="modal-field">
-                  <label>（可选）B 站 Cookie 或本机浏览器登录态</label>
-                  <div className="field-grid" style={{ marginBottom: 0 }}>
-                    <select
-                      className="field-input"
-                      value={settingsForm.cookies_from_browser}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, cookies_from_browser: e.target.value })
-                      }
-                    >
-                      <option value="">不读取浏览器（零登录模式）</option>
-                      <option value="edge">自动读取 Edge 登录态</option>
-                      <option value="chrome">自动读取 Chrome 登录态</option>
-                      <option value="firefox">自动读取 Firefox 登录态</option>
-                    </select>
-                    <input
-                      className="field-input"
-                      type="password"
-                      placeholder="或粘贴 SESSDATA / Cookie"
-                      value={settingsForm.bilibili_cookie}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, bilibili_cookie: e.target.value })
-                      }
-                    />
-                  </div>
-                  <p className="modal-hint">
-                    默认零登录模式即可跑通；配置后可优先直拉 B 站免费 AI 字幕。
+            <div className="settings-content-col">
+              <header className="settings-pane-header">
+                <div>
+                  <h2>
+                    {settingsTab === 'models' && '模型服务（BYOK）'}
+                    {settingsTab === 'sources' && '平台与字幕提取'}
+                    {settingsTab === 'publish' && '站点发布目标'}
+                    {settingsTab === 'env' && '本机工具链诊断'}
+                  </h2>
+                  <p>
+                    {settingsTab === 'models' && '选好厂商并填入 1 个 API Key 即可全自动跑通，仅保存在本机。'}
+                    {settingsTab === 'sources' && '默认零登录云端 ASR 即可解析视频，Cookie 仅为可选加速项。'}
+                    {settingsTab === 'publish' && '一体化仓库默认自动识别当前目录，无需手动配置路径。'}
+                    {settingsTab === 'env' && '检查 yt-dlp、ffmpeg、XeLaTeX 与 API 连通状态。'}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  className="icon-button"
+                  onClick={() => setSettingsOpen(false)}
+                  aria-label="关闭设置"
+                >
+                  ✕
+                </button>
+              </header>
 
-                <div className="modal-field">
-                  <label>Nailong Share 本地仓库路径（已自动识别当前仓库根目录）</label>
-                  <input
-                    className="field-input"
-                    value={settingsForm.nailong_share_dir}
-                    onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, nailong_share_dir: e.target.value })
-                    }
-                  />
-                </div>
+              <div className="settings-pane-body">
+                {settingsTab === 'models' && (
+                  <>
+                    <div className="modal-field">
+                      <label>服务商预设</label>
+                      <div className="preset-grid">
+                        <button
+                          type="button"
+                          className={`preset-btn ${activePreset === 'dashscope' ? 'active' : ''}`}
+                          onClick={() => applyProviderPreset('dashscope')}
+                        >
+                          <div className="preset-title">阿里云百炼 ★</div>
+                          <div className="preset-sub">千问全套 + 云端 ASR</div>
+                        </button>
+                        <button
+                          type="button"
+                          className={`preset-btn ${activePreset === 'openai' ? 'active' : ''}`}
+                          onClick={() => applyProviderPreset('openai')}
+                        >
+                          <div className="preset-title">OpenAI 官方</div>
+                          <div className="preset-sub">gpt-4o-mini 标准接口</div>
+                        </button>
+                        <button
+                          type="button"
+                          className={`preset-btn ${activePreset === 'custom' ? 'active' : ''}`}
+                          onClick={() => applyProviderPreset('custom')}
+                        >
+                          <div className="preset-title">自定义兼容</div>
+                          <div className="preset-sub">OpenRouter / 硅基等</div>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="modal-field">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                        <label style={{ margin: 0 }}>API Key</label>
+                        {activePreset === 'dashscope' && (
+                          <a
+                            href="https://bailian.console.aliyun.com/?apiKey=1#/api-key"
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ fontSize: 12, color: 'var(--accent)' }}
+                          >
+                            获取百炼 Key ↗
+                          </a>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <input
+                          className="field-input"
+                          type="password"
+                          placeholder={publicSettings?.api_key_configured ? '已配置（留空保持不变）' : '粘贴 sk-...'}
+                          value={settingsForm.api_key}
+                          onChange={(e) => {
+                            setTestResult(null);
+                            setSettingsForm({ ...settingsForm, api_key: e.target.value });
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="pill-secondary"
+                          style={{ height: 38, flexShrink: 0 }}
+                          disabled={testingConn}
+                          onClick={handleTestConnection}
+                        >
+                          {testingConn ? '检测中…' : '测试连接'}
+                        </button>
+                      </div>
+                      {testResult && (
+                        <div className={`test-result ${testResult.ok ? 'ok' : 'err'}`}>
+                          {testResult.ok ? '✓ ' : '✕ '}
+                          {testResult.message}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="settings-group" style={{ marginTop: 16 }}>
+                      <div className="settings-row">
+                        <div>
+                          <div className="settings-row-label">Base URL</div>
+                          <div className="settings-row-sub">OpenAI 兼容接口地址</div>
+                        </div>
+                        <input
+                          className="settings-inline-input"
+                          value={settingsForm.base_url}
+                          onChange={(e) => setSettingsForm({ ...settingsForm, base_url: e.target.value })}
+                        />
+                      </div>
+                      <div className="settings-row">
+                        <div>
+                          <div className="settings-row-label">精读文本模型</div>
+                          <div className="settings-row-sub">负责正文整理与全文简介</div>
+                        </div>
+                        <input
+                          className="settings-inline-input"
+                          value={settingsForm.text_model}
+                          onChange={(e) => setSettingsForm({ ...settingsForm, text_model: e.target.value })}
+                        />
+                      </div>
+                      <div className="settings-row">
+                        <div>
+                          <div className="settings-row-label">VLM 视觉审帧模型</div>
+                          <div className="settings-row-sub">负责画面评分、剔除模糊帧</div>
+                        </div>
+                        <input
+                          className="settings-inline-input"
+                          value={settingsForm.vision_model}
+                          onChange={(e) => setSettingsForm({ ...settingsForm, vision_model: e.target.value })}
+                        />
+                      </div>
+                      <div className="settings-row">
+                        <div>
+                          <div className="settings-row-label">云端语音识别模型</div>
+                          <div className="settings-row-sub">无 CC 字幕时自动 60s 切片转写</div>
+                        </div>
+                        <input
+                          className="settings-inline-input"
+                          value={settingsForm.asr_model}
+                          onChange={(e) => setSettingsForm({ ...settingsForm, asr_model: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {settingsTab === 'sources' && (
+                  <div className="settings-group">
+                    <div className="settings-row">
+                      <div>
+                        <div className="settings-row-label">读取本机浏览器登录态</div>
+                        <div className="settings-row-sub">可选：开启后可优先免费拉取 B 站 AI 字幕</div>
+                      </div>
+                      <select
+                        className="settings-inline-input"
+                        value={settingsForm.cookies_from_browser}
+                        onChange={(e) =>
+                          setSettingsForm({ ...settingsForm, cookies_from_browser: e.target.value })
+                        }
+                      >
+                        <option value="">关闭（推荐 · 零登录模式）</option>
+                        <option value="edge">Microsoft Edge</option>
+                        <option value="chrome">Google Chrome</option>
+                        <option value="firefox">Firefox</option>
+                      </select>
+                    </div>
+                    <div className="settings-row">
+                      <div>
+                        <div className="settings-row-label">手动粘贴 B 站 Cookie</div>
+                        <div className="settings-row-sub">支持直接粘贴 SESSDATA 或完整 Cookie 字符串</div>
+                      </div>
+                      <input
+                        className="settings-inline-input"
+                        type="password"
+                        placeholder="留空则使用零登录模式"
+                        value={settingsForm.bilibili_cookie}
+                        onChange={(e) =>
+                          setSettingsForm({ ...settingsForm, bilibili_cookie: e.target.value })
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {settingsTab === 'publish' && (
+                  <div className="settings-group">
+                    <div className="settings-row">
+                      <div>
+                        <div className="settings-row-label">Nailong Share 仓库目录</div>
+                        <div className="settings-row-sub">一键发布笔记、PDF 与重建 Hybrid MCP 索引的目标路径</div>
+                      </div>
+                      <input
+                        className="settings-inline-input"
+                        value={settingsForm.nailong_share_dir}
+                        onChange={(e) =>
+                          setSettingsForm({ ...settingsForm, nailong_share_dir: e.target.value })
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {settingsTab === 'env' && health && (
+                  <div className="settings-group">
+                    {Object.entries(health.toolchain).map(([name, info]) => (
+                      <div key={name} className="settings-row">
+                        <div>
+                          <div className="settings-row-label">{name}</div>
+                          {info.path && <div className="env-diag-path">{info.path}</div>}
+                        </div>
+                        <span className={`status-chip ${info.available ? 'ok' : 'err'}`}>
+                          <span className="dot" />
+                          {info.available ? '就绪' : '未配置'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
 
-            <footer className="modal-footer">
-              <button
-                type="button"
-                className="pill-secondary"
-                onClick={() => setSettingsOpen(false)}
-              >
-                取消
-              </button>
-              <button type="submit" className="pill-primary" disabled={savingSettings}>
-                {savingSettings ? '保存中…' : '保存配置'}
-              </button>
-            </footer>
+              <footer className="settings-pane-footer">
+                <span style={{ fontSize: 12, color: 'var(--faint)' }}>
+                  保存至本机 studio/workspace/settings.json
+                </span>
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <button
+                    type="button"
+                    className="pill-secondary"
+                    onClick={() => setSettingsOpen(false)}
+                  >
+                    取消
+                  </button>
+                  <button type="submit" className="pill-primary" disabled={savingSettings}>
+                    {savingSettings ? '保存中…' : '保存更改'}
+                  </button>
+                </div>
+              </footer>
+            </div>
           </form>
         </div>
       )}

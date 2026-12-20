@@ -387,6 +387,11 @@ def serve_job_file(job_id: str, file_path: str) -> FileResponse:
     return FileResponse(path=str(target))
 
 
+# Mount self-hosted Nailong Share fonts (Charter + Source Han Serif SC) for 1:1 typography
+_SHARE_FONTS_DIR = PROJECT_ROOT.parent / "public" / "fonts"
+if _SHARE_FONTS_DIR.is_dir():
+    app.mount("/fonts", StaticFiles(directory=str(_SHARE_FONTS_DIR)), name="fonts")
+
 # Mount built frontend if available (single-command production mode)
 _FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 if _FRONTEND_DIST.is_dir():

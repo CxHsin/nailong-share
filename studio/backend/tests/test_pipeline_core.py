@@ -245,3 +245,23 @@ def test_canonical_urls_idempotency_and_crash_recovery(tmp_path: Path):
     # Delete removes record cleanly
     assert delete_job_record("j1", db_path=db_file) is True
     assert get_job_record("j1", db_path=db_file) is None
+
+
+def test_timestamp_clamping_sanitization_and_sentence_trim():
+    from app.pipeline.s3_edit import (
+        _clamp_time_range,
+        _sanitize_inline_markdown,
+        _trim_to_sentence,
+    )
+
+    # Relative timestamp (34s) inside a 3000s..3900s chunk should be shifted into absolute range
+    s, e = _clamp_time_range(34.0, 42.0, 3000.0, 3900.0)
+    assert s == 3034.0 and e == 3042.0
+
+    # Stray unclosed backtick should be sanitized rather than corrupting inline code spans
+    cleaned = _sanitize_inline_markdown("在 `Grok Build 中配置 `webhook` 触发器")
+    assert "`" not in cleaned
+
+    # Description trim should never cut mid-parenthesis without closing punctuation
+    trimmed = _trim_to_sentence("第一句完整概括核心观点。第二句解释工程底层（RL、分布式训练与验证", max_len=24)
+    assert trimmed == "第一句完整概括核心观点。"
