@@ -265,3 +265,140 @@ def test_timestamp_clamping_sanitization_and_sentence_trim():
     # Description trim should never cut mid-parenthesis without closing punctuation
     trimmed = _trim_to_sentence("第一句完整概括核心观点。第二句解释工程底层（RL、分布式训练与验证", max_len=24)
     assert trimmed == "第一句完整概括核心观点。"
+
+    # Minutes-instead-of-seconds hallucination (29.53 inside 1773s..2673s chunk) should scale x60
+    ms, me = _clamp_time_range(29.53, 31.0, 1773.0, 2673.0)
+    assert ms == 1773.0 and abs(me - 1860.0) < 0.01
+
+    # Single-asterisk *italic* should be stripped while preserving **bold**
+    italic_cleaned = _sanitize_inline_markdown("构建 **high-trust loop**，其中 Agent 写出 *good* code *and* 自检。")
+    assert "**high-trust loop**" in italic_cleaned
+    assert "*good*" not in italic_cleaned
+    assert "good code and" in italic_cleaned
+
+
+def test_youtube_srt_dedupe_and_subtitle_priority(tmp_path: Path):
+    from app.adapters.youtube import YouTubeAdapter
+
+    yt_srt = tmp_path / "sub.en-orig.srt"
+    yt_srt.write_text(
+        "1\n00:00:13,000 --> 00:00:15,310\n\n>> Okay. Hello everyone.\n\n"
+        "2\n00:00:15,310 --> 00:00:15,320\n>> Okay. Hello everyone.\n \n\n"
+        "3\n00:00:15,320 --> 00:00:18,350\n>> Okay. Hello everyone.\nhere. My name is Zach Lloyd.\n\n"
+        "4\n00:00:18,350 --> 00:00:18,360\nhere. My name is Zach Lloyd.\n \n\n"
+        "5\n00:00:18,360 --> 00:00:20,030\nhere. My name is Zach Lloyd.\nToday I'm talking about factories.\n",
+        encoding="utf-8",
+    )
+    raw = parse_srt_file(yt_srt, dedupe_rolling=False)
+    deduped = parse_srt_file(yt_srt, dedupe_rolling=True)
+    assert len(raw) == 5
+    assert len(deduped) == 3
+    assert [c.text for c in deduped] == [
+        ">> Okay. Hello everyone.",
+        "here. My name is Zach Lloyd.",
+        "Today I'm talking about factories.",
+    ]
+
+    adapter = YouTubeAdapter()
+    meta = MediaMetadata(
+        platform="youtube",
+        source_id="tUPPVhBBcoM",
+        url="https://www.youtube.com/watch?v=tUPPVhBBcoM",
+        title="Software Factory",
+        subtitle_langs=["auto:zh-Hans", "auto:en", "auto:en-orig", "auto:ja"],
+    )
+    cands = adapter._select_subtitle_candidates(meta)
+    # Must pick original auto-caption en-orig first and never request 429-prone machine-translated auto:zh-Hans
+    assert cands[0] == ("en-orig", True)
+    assert ("zh-Hans", True) not in cands
+
+
+def test_language_drift_detection_and_verify_gate(tmp_path: Path):
+    from app.pipeline.s3_edit import compute_cjk_ratio, is_section_language_drifted
+
+    # Bilingual tech Chinese prose should NOT trigger language drift
+    ok_drifted, ok_ratio = is_section_language_drifted(
+        "工程师的新杠杆点：用 DSL 与 Agent 提升工程效率",
+        ["基于 React 与 TypeScript 生态，构建高信任闭环（high-trust loop）是软件工厂的核心前提。"],
+        [],
+    )
+    assert ok_drifted is False
+    assert ok_ratio > 0.35
+
+    # Pure English drifted section (real Lauren Tan 100-min bad case) MUST trigger drift detector
+    bad_drifted, bad_ratio = is_section_language_drifted(
+        "Why 'software factory' is a misleading term",
+        [
+            "Lauren explicitly resists the term software factory — not because automation is bad, "
+            "but because it falsely implies that scale can precede quality. Don't automate a bad loop."
+        ],
+        ["The potato pyramid is an inverted hierarchy shifting review from humans to deterministic tools."],
+    )
+    assert bad_drifted is True
+    assert bad_ratio == 0.0
+    assert compute_cjk_ratio("Hello world") == 0.0
+
+    # Verify gate catches drifted sections deterministically
+    out_dir = tmp_path / "06_output"
+    (out_dir / "figures").mkdir(parents=True)
+    meta = MediaMetadata(
+        platform="youtube",
+        source_id="vid1",
+        url="https://www.youtube.com/watch?v=vid1",
+        title="Software Factory",
+        duration_sec=600,
+    )
+    transcript = TranscriptArtifact(
+        source="YouTube 自动原声字幕 (en-orig)",
+        language="en",
+        cues=[TranscriptCue(index=1, start_sec=0.0, end_sec=600.0, text="Software engineering factory loop " * 30)],
+    )
+    drifted_draft = DraftArtifact(
+        title="Software Factory",
+        description="测试英文漂移拦截。",
+        sections=[
+            DraftSection(
+                section_id="sec_01",
+                heading="Why 'software factory' is misleading",
+                start_sec=0.0,
+                end_sec=600.0,
+                time_range="00:00:00--00:10:00",
+                paragraphs=[
+                    "Instead, she pivots to trust as the foundational metric. A true factory is about "
+                    "achieving a high-trust loop where the agent writes good code and verifies its own work."
+                ],
+            )
+        ],
+    )
+    bad_report = _run_verify_checks(meta, transcript, drifted_draft, [], out_dir, pdf_path=None)
+    assert bad_report.drifted_sections == 1
+    assert bad_report.chinese_ratio_pct == 0.0
+    lang_check = next(c for c in bad_report.checks if "语言漂移" in c.name)
+    assert lang_check.passed is False
+
+    # Repaired Chinese draft passes the language consistency check (and English-source retention check)
+    repaired_draft = DraftArtifact(
+        title="Software Factory",
+        description="关于高信任闭环与软件工厂的精读笔记。",
+        language_drift_repaired_chunks=1,
+        sections=[
+            DraftSection(
+                section_id="sec_01",
+                heading="为什么“软件工厂”容易误导：核心是高信任闭环",
+                start_sec=0.0,
+                end_sec=600.0,
+                time_range="00:00:00--00:10:00",
+                paragraphs=[
+                    "讲者明确反对把软件工厂当作黑盒产品，因为真正决定自动化成败的不是吞吐量，而是能否建立一个高信任闭环（high-trust loop）：让 Agent 不仅能写代码，还能通过测试、静态分析与运行时校验完成自我验证，只有当内环足够可靠时，外环的自动触发才不会把低质量产物放大。"
+                ],
+            )
+        ],
+    )
+    good_report = _run_verify_checks(meta, transcript, repaired_draft, [], out_dir, pdf_path=None)
+    assert good_report.drifted_sections == 0
+    assert good_report.chinese_ratio_pct >= 70.0
+    assert good_report.language_drift_repaired_chunks == 1
+    good_lang_check = next(c for c in good_report.checks if "语言漂移" in c.name)
+    assert good_lang_check.passed is True
+    good_cov_check = next(c for c in good_report.checks if "时间轴覆盖率" in c.name)
+    assert good_cov_check.passed is True

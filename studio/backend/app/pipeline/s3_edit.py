@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from ..adapters.base import format_timestamp
 from ..llm import OpenAICompatClient, UsageAccumulator
 from ..llm.prompts import (
+    CHINESE_DRIFT_REPAIR_PROMPT,
     GLOBAL_META_SYNTHESIS_PROMPT,
     STRUCTURED_NOTES_SYSTEM_PROMPT,
     TRANSCRIPT_EDIT_SYSTEM_PROMPT,
@@ -20,10 +22,73 @@ from ..models import (
     TranscriptCue,
 )
 
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
+def compute_cjk_ratio(text: str) -> float:
+    """Return CJK character ratio over (CJK + ASCII Latin letters).
+    Returns 1.0 when text has no alphabetic/CJK letters.
+    """
+    cjk = len(_CJK_RE.findall(text))
+    latin = len(_LATIN_RE.findall(text))
+    total = cjk + latin
+    if total == 0:
+        return 1.0
+    return cjk / total
+
+
+def is_section_language_drifted(
+    heading: str,
+    paragraphs: list[str],
+    editor_notes: list[str],
+) -> tuple[bool, float]:
+    """Detect whether a section drifted into English instead of Simplified Chinese."""
+    ratios: list[float] = []
+    drifted = False
+
+    heading_letters = len(_CJK_RE.findall(heading)) + len(_LATIN_RE.findall(heading))
+    if heading_letters >= 10:
+        h_ratio = compute_cjk_ratio(heading)
+        ratios.append(h_ratio)
+        if h_ratio < 0.20:
+            drifted = True
+
+    body_text = "\n".join(paragraphs + editor_notes)
+    body_letters = len(_CJK_RE.findall(body_text)) + len(_LATIN_RE.findall(body_text))
+    if body_letters >= 40:
+        b_ratio = compute_cjk_ratio(body_text)
+        ratios.append(b_ratio)
+        if b_ratio < 0.30:
+            drifted = True
+
+    return drifted, (min(ratios) if ratios else 1.0)
+
+
+def _chunk_has_language_drift(parsed: dict[str, Any]) -> tuple[bool, float]:
+    sections = parsed.get("sections") or []
+    if not isinstance(sections, list) or not sections:
+        return False, 1.0
+    min_ratio = 1.0
+    drifted_any = False
+    for sec in sections:
+        if not isinstance(sec, dict):
+            continue
+        heading = str(sec.get("heading") or "")
+        paragraphs = [str(p) for p in (sec.get("paragraphs") or []) if str(p).strip()]
+        notes = [str(n) for n in (sec.get("editor_notes") or []) if str(n).strip()]
+        sec_drifted, ratio = is_section_language_drifted(heading, paragraphs, notes)
+        min_ratio = min(min_ratio, ratio)
+        if sec_drifted:
+            drifted_any = True
+    return drifted_any, min_ratio
+
 
 def _sanitize_inline_markdown(text: str) -> str:
-    """Fix unbalanced backticks or ** markers emitted by LLMs so rendering never corrupts."""
+    """Fix unbalanced backticks, ** markers, or raw *italic* asterisks emitted by LLMs."""
     s = text.strip()
+    # Convert stray single-asterisk *word* emphasis to plain text without touching **bold**
+    s = re.sub(r"(?<!\*)\*(?!\*)([^*\n]+?)(?<!\*)\*(?!\*)", r"\1", s)
     if s.count("`") % 2 != 0:
         # Remove stray solitary backticks instead of corrupting the rest of the paragraph
         s = s.replace("`", "")
@@ -48,12 +113,18 @@ def _clamp_time_range(
     except (TypeError, ValueError):
         e = chunk_end
 
-    # Detect relative-to-chunk timestamps (e.g., 34s inside a chunk starting at 3000s)
-    chunk_span = max(chunk_end - chunk_start, 10.0)
-    if chunk_start > 120.0 and s < chunk_start - 30.0 and s <= chunk_span + 30.0:
-        s = chunk_start + s
-        if e < chunk_start - 30.0 and e <= chunk_span + 30.0:
-            e = chunk_start + e
+    # Detect minutes-instead-of-seconds hallucination (e.g., 29.53 emitted for 00:29:32 = 1772s)
+    if chunk_start > 120.0 and s < chunk_start - 60.0 and (chunk_start - 90.0) <= s * 60.0 <= (chunk_end + 90.0):
+        s = s * 60.0
+        if e < chunk_start - 60.0 and (chunk_start - 90.0) <= e * 60.0 <= (chunk_end + 90.0):
+            e = e * 60.0
+    else:
+        # Detect relative-to-chunk timestamps (e.g., 34s inside a chunk starting at 3000s)
+        chunk_span = max(chunk_end - chunk_start, 10.0)
+        if chunk_start > 120.0 and s < chunk_start - 30.0 and s <= chunk_span + 30.0:
+            s = chunk_start + s
+            if e < chunk_start - 30.0 and e <= chunk_span + 30.0:
+                e = chunk_start + e
 
     s = max(chunk_start, min(chunk_end, s))
     e = max(s + 5.0, min(chunk_end, e))
@@ -143,6 +214,7 @@ async def run_edit(
 
     sec_counter = 0
     fig_counter = 0
+    repaired_chunks = 0
     per_chunk_fig_budget = max(1, (max_figures + len(chunks) - 1) // len(chunks))
     prev_heading = ""
 
@@ -174,6 +246,34 @@ async def run_edit(
             f"[edit] Chunk {idx} done in {call_usage.duration_ms}ms "
             f"(in={call_usage.prompt_tokens}, out={call_usage.completion_tokens}, ¥{call_usage.cost_cny:.4f})"
         )
+
+        # Deterministic Language Drift Guard: auto-repair English-drifted chunks to Simplified Chinese
+        drifted, min_cjk = _chunk_has_language_drift(parsed)
+        if drifted:
+            log(
+                f"[edit] Language drift detected in chunk {idx} (min section CJK={min_cjk:.1%}); "
+                "running self-healing Chinese rewrite..."
+            )
+            try:
+                repaired, repair_usage = await llm_client.chat_json(
+                    system_prompt=CHINESE_DRIFT_REPAIR_PROMPT,
+                    user_content=json.dumps(parsed, ensure_ascii=False),
+                    model=text_model,
+                    temperature=0.15,
+                )
+                usage_acc.add(repair_usage)
+                _, repaired_min_cjk = _chunk_has_language_drift(repaired)
+                if isinstance(repaired.get("sections"), list) and repaired["sections"] and repaired_min_cjk > min_cjk:
+                    parsed = repaired
+                    repaired_chunks += 1
+                    log(
+                        f"[edit] Chunk {idx} language drift repaired ({min_cjk:.1%} -> {repaired_min_cjk:.1%} CJK, "
+                        f"+¥{repair_usage.cost_cny:.4f})."
+                    )
+                else:
+                    log(f"[edit] Chunk {idx} repair did not improve CJK ratio; keeping original output.")
+            except Exception as exc:
+                log(f"[edit] Chunk {idx} language drift repair failed ({exc}); keeping original output.")
 
         if parsed.get("description"):
             descriptions.append(str(parsed["description"]).strip())
@@ -279,8 +379,12 @@ async def run_edit(
         description=final_description,
         suggested_tags=final_tags,
         sections=all_sections,
+        language_drift_repaired_chunks=repaired_chunks,
     )
     out_file = job_dir / "03_draft.json"
     out_file.write_text(draft.model_dump_json(indent=2), encoding="utf-8")
-    log(f"[edit] Produced {len(all_sections)} sections and {fig_counter} figure slots.")
+    log(
+        f"[edit] Produced {len(all_sections)} sections and {fig_counter} figure slots "
+        f"(language_drift_repaired_chunks={repaired_chunks})."
+    )
     return draft

@@ -85,6 +85,7 @@ class DraftArtifact(BaseModel):
     description: str
     suggested_tags: list[str] = Field(default_factory=list)
     sections: list[DraftSection] = Field(default_factory=list)
+    language_drift_repaired_chunks: int = 0
 
 
 class FrameCandidate(BaseModel):
@@ -122,6 +123,9 @@ class VerifyCheckItem(BaseModel):
 class VerifyReport(BaseModel):
     passed: bool
     transcript_coverage_pct: float = 0.0
+    chinese_ratio_pct: float = 0.0
+    drifted_sections: int = 0
+    language_drift_repaired_chunks: int = 0
     total_figures_requested: int = 0
     total_candidates_extracted: int = 0
     vlm_rejected_candidates: int = 0

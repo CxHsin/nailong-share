@@ -84,6 +84,16 @@ GLOBAL_META_SYNTHESIS_PROMPT = """你是一位中文出版编辑。请根据整�
 }
 """
 
+CHINESE_DRIFT_REPAIR_PROMPT = """你是一位顶尖的中文技术出版译审主编。
+刚才某段英文长视频在分段精读整理时发生了“语言漂移”（部分章节标题、正文或编者注直接输出了大段英文）。
+
+请将输入的 JSON 完整忠实地改写为**地道、流畅、信息零损失的简体中文**，并严格遵守：
+1. 保持 JSON 结构、`sections` 数量、所有 `start_sec` 与 `end_sec` 数值以及 `figure_requests` 数组完全不变。
+2. 将所有英文 `heading`、`paragraphs`、`editor_notes`、`caption_draft`、`reason` 与 `description` 翻译/润色为自然准确的简体中文；保留必要的技术专有名词（如 Agent、GrokBot、CI、linter、DSL、fuzzing 等）与代码标识符，严禁残留整句或整段英文。
+3. 严禁使用单个星号 `*italic*` 强调，仅对核心概念使用 `**加粗**`，对代码标识符使用成对反引号 `` `code` ``，中文引号统一使用“”。
+4. 仅返回严格合法的 JSON，不要附加任何解释说明。
+"""
+
 FRAME_VERIFY_SYSTEM_PROMPT = """你是一位严谨的多模态图文出版审校员。
 你会收到一段视频精读正文片段，以及在该讲解时间区间内抽取的多张候选视频画面（按 A, B, C, D 编号）。
 

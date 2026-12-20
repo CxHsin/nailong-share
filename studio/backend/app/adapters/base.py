@@ -37,29 +37,86 @@ def parse_srt_timestamp(ts: str) -> float:
     return h * 3600 + mi * 60 + s + ms / 1000.0
 
 
-def parse_srt_file(path: Path) -> list[TranscriptCue]:
+def _normalize_caption_line(line: str) -> str:
+    cleaned = re.sub(r"<[^>]+>", "", line)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def parse_srt_file(path: Path, *, dedupe_rolling: bool = False) -> list[TranscriptCue]:
+    """Parse SRT files cleanly, including YouTube VTT->SRT exports that contain
+    blank lines after timestamps and 2-line rolling duplicate captions.
+    """
     raw = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
-    blocks = re.split(r"\r?\n\s*\r?\n", raw.strip())
+    ts_re = re.compile(
+        r"^\s*(\d+:\d+:\d+[,.]\d+)\s*-->\s*(\d+:\d+:\d+[,.]\d+)(?:\s+.*)?$"
+    )
+
+    raw_entries: list[tuple[float, float, list[str]]] = []
+    cur_start: float | None = None
+    cur_end: float | None = None
+    cur_lines: list[str] = []
+
+    def _flush() -> None:
+        nonlocal cur_start, cur_end, cur_lines
+        if cur_start is None or cur_end is None:
+            return
+        # Drop trailing numeric cue index line belonging to the next block
+        while cur_lines and not cur_lines[-1].strip():
+            cur_lines.pop()
+        if cur_lines and cur_lines[-1].strip().isdigit():
+            cur_lines.pop()
+        cleaned_lines = [
+            _normalize_caption_line(l) for l in cur_lines if _normalize_caption_line(l)
+        ]
+        if cleaned_lines:
+            raw_entries.append((cur_start, cur_end, cleaned_lines))
+        cur_start = None
+        cur_end = None
+        cur_lines = []
+
+    for line in raw.splitlines():
+        m = ts_re.match(line)
+        if m:
+            _flush()
+            cur_start = parse_srt_timestamp(m.group(1))
+            cur_end = parse_srt_timestamp(m.group(2))
+            cur_lines = []
+        elif cur_start is not None:
+            cur_lines.append(line)
+    _flush()
+
     cues: list[TranscriptCue] = []
+    recent_norm_lines: list[str] = []
     idx = 0
-    for block in blocks:
-        lines = [line.strip() for line in block.splitlines() if line.strip()]
-        if not lines:
-            continue
-        ts_line_idx = next((i for i, l in enumerate(lines) if "-->" in l), None)
-        if ts_line_idx is None:
-            continue
-        start_s, end_s = [p.strip().split(" ")[0] for p in lines[ts_line_idx].split("-->", 1)]
-        text = " ".join(lines[ts_line_idx + 1 :])
-        text = re.sub(r"<[^>]+>", "", text).strip()
+    for start_sec, end_sec, lines in raw_entries:
+        if dedupe_rolling:
+            # Skip near-zero flash frames that only mirror the previous rolling line
+            fresh_lines: list[str] = []
+            for ln in lines:
+                norm_ln = ln.lower()
+                if norm_ln in recent_norm_lines:
+                    continue
+                if recent_norm_lines and recent_norm_lines[-1].endswith(norm_ln):
+                    continue
+                fresh_lines.append(ln)
+            if not fresh_lines:
+                continue
+            text = " ".join(fresh_lines).strip()
+            for ln in fresh_lines:
+                recent_norm_lines.append(ln.lower())
+            recent_norm_lines = recent_norm_lines[-4:]
+        else:
+            text = " ".join(lines).strip()
+
         if not text:
             continue
         idx += 1
         cues.append(
             TranscriptCue(
                 index=idx,
-                start_sec=parse_srt_timestamp(start_s),
-                end_sec=parse_srt_timestamp(end_s),
+                start_sec=start_sec,
+                end_sec=end_sec,
                 text=text,
             )
         )

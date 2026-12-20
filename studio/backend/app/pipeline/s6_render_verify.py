@@ -22,6 +22,7 @@ from ..models import (
     VerifyCheckItem,
     VerifyReport,
 )
+from .s3_edit import compute_cjk_ratio, is_section_language_drifted
 
 
 def _escape_latex(text: str) -> str:
@@ -248,14 +249,45 @@ def _run_verify_checks(
         cue_span = max(transcript.cues[-1].end_sec - transcript.cues[0].start_sec, 1.0)
     covered_sec = sum(max(0.0, s.end_sec - s.start_sec) for s in draft.sections)
     coverage_pct = min(100.0, round((covered_sec / cue_span) * 100.0, 1)) if cue_span > 0 else 0.0
-    raw_chars = sum(len(c.text) for c in transcript.cues)
+    raw_text = " ".join(c.text for c in transcript.cues)
+    raw_chars = len(raw_text)
     edited_chars = sum(len(p) for s in draft.sections for p in s.paragraphs)
     retention_pct = round((edited_chars / max(raw_chars, 1)) * 100.0, 1) if raw_chars > 0 else 100.0
+    is_english_source = compute_cjk_ratio(raw_text) < 0.20
+    min_retention = 12.0 if is_english_source else 25.0
     checks.append(
         VerifyCheckItem(
             name="时间轴覆盖率与信息保真度",
-            passed=coverage_pct >= 75.0 and retention_pct >= 25.0,
-            detail=f"时间覆盖 {coverage_pct}%（目标 >= 75%），正文信息保留率 {retention_pct}%（{edited_chars}/{raw_chars} 字，防过度压缩）",
+            passed=coverage_pct >= 75.0 and retention_pct >= min_retention,
+            detail=(
+                f"时间覆盖 {coverage_pct}%（目标 >= 75%），正文信息保留率 {retention_pct}%"
+                f"（{edited_chars}/{raw_chars} 字，{'英译中' if is_english_source else '中文'}基准 >= {min_retention:.0f}%）"
+            ),
+        )
+    )
+
+    # 1b. Chinese language consistency & language-drift self-healing check
+    all_prose = "\n".join(
+        [s.heading for s in draft.sections]
+        + [p for s in draft.sections for p in s.paragraphs]
+        + [n for s in draft.sections for n in s.editor_notes]
+    )
+    chinese_ratio_pct = round(compute_cjk_ratio(all_prose) * 100.0, 1)
+    drifted_sec_ids: list[str] = []
+    for s in draft.sections:
+        sec_drifted, _ = is_section_language_drifted(s.heading, s.paragraphs, s.editor_notes)
+        if sec_drifted:
+            drifted_sec_ids.append(s.section_id)
+    checks.append(
+        VerifyCheckItem(
+            name="中文一致性与语言漂移自愈",
+            passed=len(drifted_sec_ids) == 0 and chinese_ratio_pct >= 35.0,
+            detail=(
+                f"全文中文占比 {chinese_ratio_pct}%（目标 >= 35%），"
+                f"残留英文漂移章节 {len(drifted_sec_ids)} 节"
+                + (f"（{', '.join(drifted_sec_ids)}）" if drifted_sec_ids else "")
+                + f"，流水线自动自愈 {draft.language_drift_repaired_chunks} 个分段"
+            ),
         )
     )
 
@@ -338,6 +370,9 @@ def _run_verify_checks(
     return VerifyReport(
         passed=all(c.passed for c in checks),
         transcript_coverage_pct=coverage_pct,
+        chinese_ratio_pct=chinese_ratio_pct,
+        drifted_sections=len(drifted_sec_ids),
+        language_drift_repaired_chunks=draft.language_drift_repaired_chunks,
         total_figures_requested=len(slots),
         total_candidates_extracted=total_cands,
         vlm_rejected_candidates=vlm_rejected,
