@@ -348,6 +348,12 @@ export function App() {
       } else if (e.key === 'Escape') {
         if (settingsOpen) {
           setSettingsOpen(false);
+        } else if (showPublishPanel) {
+          setShowPublishPanel(false);
+        } else if (showPipelinePanel) {
+          setShowPipelinePanel(false);
+        } else if (showVerifyPanel) {
+          setShowVerifyPanel(false);
         } else if (openPickerSlot) {
           setOpenPickerSlot(null);
         } else if (!inInput && activeJobId) {
@@ -357,7 +363,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeJobId, settingsOpen, openPickerSlot]);
+  }, [activeJobId, settingsOpen, showPublishPanel, showPipelinePanel, showVerifyPanel, openPickerSlot]);
 
   // Active section tracking — 1:1 with Nailong Share SideToc.astro scroll logic
   useEffect(() => {
@@ -1058,9 +1064,9 @@ export function App() {
                   <button
                     type="button"
                     className="text-toggle-btn"
-                    onClick={() => setShowPipelinePanel((v) => !v)}
+                    onClick={() => setShowPipelinePanel(true)}
                   >
-                    {showPipelinePanel ? '收起详情' : '查看详情'}
+                    查看详情
                   </button>
                   <button
                     type="button"
@@ -1077,8 +1083,8 @@ export function App() {
             </div>
           )}
 
-          {/* Detailed Pipeline & Checkpoint Retry Panel (on demand or on failure) */}
-          {activeJob && (showPipelinePanel || activeJob.status === 'failed') && (
+          {/* Inline Pipeline fallback ONLY before article draft exists (brand-new or failed early job) */}
+          {activeJob && !article && (
             <section className="collapsible-panel">
               <div className="stage-header" style={{ marginBottom: 10 }}>
                 <div>
@@ -1211,9 +1217,12 @@ export function App() {
                   <button
                     type="button"
                     className="pill-secondary"
-                    onClick={() => setShowPublishPanel((v) => !v)}
+                    onClick={() => {
+                      setPubErr(null);
+                      setShowPublishPanel(true);
+                    }}
                   >
-                    {showPublishPanel ? '收起发布' : '发布到站点'}
+                    发布到站点
                   </button>
                   <button type="button" className="pill-secondary" onClick={handleCopyMarkdown}>
                     {copiedMd ? '✓ 已复制 Markdown' : '复制 Markdown'}
@@ -1239,7 +1248,7 @@ export function App() {
                     <button
                       type="button"
                       className="pill-secondary"
-                      onClick={() => setShowVerifyPanel((v) => !v)}
+                      onClick={() => setShowVerifyPanel(true)}
                     >
                       {activeJob.verify_report.passed ? '✓ 质检' : '⚠ 质检'}
                     </button>
@@ -1247,104 +1256,12 @@ export function App() {
                   <button
                     type="button"
                     className="pill-secondary"
-                    onClick={() => setShowPipelinePanel((v) => !v)}
+                    onClick={() => setShowPipelinePanel(true)}
                   >
-                    重跑
+                    重跑与详情
                   </button>
                 </div>
               </div>
-
-              {showVerifyPanel && activeJob.verify_report && (
-                <div className="collapsible-panel">
-                  <div className="verify-list">
-                    {activeJob.verify_report.checks.map((c) => (
-                      <div key={c.name} className="verify-item">
-                        <strong>
-                          {c.passed ? '✓ ' : '⚠ '}
-                          {c.name}
-                        </strong>
-                        <span>{c.detail}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {showPublishPanel && (
-                <form className="collapsible-panel" onSubmit={handlePublish}>
-                  <div className="field-grid">
-                    <input
-                      className="field-input"
-                      placeholder="文章 slug（小写英文短横线，如 xqc-vibe-coding）"
-                      value={pubSlug}
-                      onChange={(e) => setPubSlug(e.target.value)}
-                      required
-                    />
-                    <input
-                      className="field-input"
-                      placeholder="标签（逗号分隔，如 AI编程,产品思维）"
-                      value={pubTags}
-                      onChange={(e) => setPubTags(e.target.value)}
-                    />
-                  </div>
-                  <input
-                    className="field-input"
-                    style={{ marginBottom: 12 }}
-                    placeholder="一句话简介（用于首页卡片与 MCP 摘要）"
-                    value={pubDesc}
-                    onChange={(e) => setPubDesc(e.target.value)}
-                    required
-                  />
-                  {publicSettings?.publish_mode !== 'custom_markdown' && (
-                    <label
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        fontSize: 12.5,
-                        color: 'var(--muted)',
-                        marginBottom: 12,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={pubAutoPush}
-                        onChange={(e) => setPubAutoPush(e.target.checked)}
-                      />
-                      <span>
-                        自动执行 <code>git commit &amp; push</code>，直接触发线上 Vercel 站点部署与
-                        Remote MCP 更新
-                      </span>
-                    </label>
-                  )}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                    <button className="pill-primary" type="submit" disabled={publishing}>
-                      {publishing
-                        ? pubAutoPush && publicSettings?.publish_mode !== 'custom_markdown'
-                          ? '写入索引并推送至线上站点…'
-                          : '写入资源中…'
-                        : publicSettings?.publish_mode === 'custom_markdown'
-                          ? '导出至自定义目录'
-                          : pubAutoPush
-                            ? '一键发布并推送至线上站点'
-                            : '仅写入本地仓库并刷新 MCP'}
-                    </button>
-                    {pubMsg && <span style={{ fontSize: 12.5, color: 'var(--ok)' }}>{pubMsg}</span>}
-                    {pubLiveUrl && (
-                      <a
-                        href={pubLiveUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="card-btn primary"
-                      >
-                        打开线上文章 ↗
-                      </a>
-                    )}
-                    {pubErr && <span style={{ fontSize: 12.5, color: 'var(--err)' }}>✕ {pubErr}</span>}
-                  </div>
-                </form>
-              )}
 
               {article.cover_url && (
                 <div className="article-cover">
@@ -2153,6 +2070,340 @@ export function App() {
               </footer>
             </div>
           </form>
+        </div>
+      )}
+
+      {showPipelinePanel && activeJob && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="流水线状态与断点重跑"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowPipelinePanel(false);
+          }}
+        >
+          <div className="studio-modal wide">
+            <header className="settings-pane-header">
+              <div>
+                <h2>流水线状态与断点重跑</h2>
+                <p>
+                  {(activeJob.total_prompt_tokens + activeJob.total_completion_tokens).toLocaleString()} tokens
+                  {' · '}预估费用 ¥{activeJob.total_cost_cny.toFixed(4)}
+                  {' · '}点击任意步骤可从该检查点重跑，不重复消耗前置步骤 Token
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span className={`status-chip ${(STATUS_BADGE[activeJob.status] ?? {}).cls ?? ''}`}>
+                  <span className="dot" />
+                  {(STATUS_BADGE[activeJob.status] ?? { label: activeJob.status }).label}
+                </span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  onClick={() => setShowPipelinePanel(false)}
+                  aria-label="关闭弹窗"
+                >
+                  ✕
+                </button>
+              </div>
+            </header>
+
+            <div className="studio-modal-body">
+              <div className="stepper-grid">
+                {activeJob.steps.map((s) => (
+                  <div key={s.step_name} className={`step-card ${s.status}`}>
+                    <div className="step-title">{STEP_LABELS[s.step_name] ?? s.step_name}</div>
+                    <div className="step-sub">
+                      {s.status}
+                      {s.duration_ms > 0 ? ` · ${(s.duration_ms / 1000).toFixed(1)}s` : ''}
+                    </div>
+                    {s.cost_cny > 0 && <div className="step-sub">¥{s.cost_cny.toFixed(4)}</div>}
+                    {s.error_message && <div className="step-err">{s.error_message}</div>}
+                    {(s.status === 'failed' || s.status === 'done') && activeJob.status !== 'running' && (
+                      <button
+                        type="button"
+                        className="step-retry-btn"
+                        onClick={() => handleRetryStep(s.step_name)}
+                      >
+                        从此步重跑
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="modal-field" style={{ marginTop: 18 }}>
+                <label>实时执行日志</label>
+                <div className="log-console">
+                  {logs.length > 0 ? logs.join('\n') : '暂无本轮实时日志；触发重跑或断点续跑后会在此实时滚动输出。'}
+                </div>
+              </div>
+            </div>
+
+            <footer className="settings-pane-footer">
+              <span style={{ fontSize: 12, color: 'var(--faint)' }}>
+                任务 ID：{activeJob.id} · 按 Esc 或点击空白处可随时关闭（后台继续执行）
+              </span>
+              <div style={{ display: 'flex', gap: 10 }}>
+                {(activeJob.status === 'running' || activeJob.status === 'pending') && (
+                  <button
+                    type="button"
+                    className="pill-secondary"
+                    onClick={() => handleCancelJob(activeJob.id)}
+                  >
+                    取消任务
+                  </button>
+                )}
+                {activeJob.status === 'failed' && (
+                  <button
+                    type="button"
+                    className="pill-primary"
+                    onClick={() => handleResumeJob(activeJob.id)}
+                  >
+                    断点续跑
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="pill-secondary"
+                  onClick={() => setShowPipelinePanel(false)}
+                >
+                  关闭
+                </button>
+              </div>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {showPublishPanel && activeJob && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="发布到站点"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowPublishPanel(false);
+          }}
+        >
+          <form className="studio-modal" onSubmit={handlePublish}>
+            <header className="settings-pane-header">
+              <div>
+                <h2>
+                  {publicSettings?.publish_mode === 'custom_markdown'
+                    ? '导出至自定义 Markdown 目录'
+                    : `发布至 ${publicSettings?.site_name || 'Nailong Share'}`}
+                </h2>
+                <p>
+                  目标目录：{publicSettings?.nailong_share_dir || '未配置（请前往设置 → 站点发布）'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setShowPublishPanel(false)}
+                aria-label="关闭弹窗"
+              >
+                ✕
+              </button>
+            </header>
+
+            <div className="studio-modal-body">
+              <div className="modal-field">
+                <label>文章路径标识（Slug）</label>
+                <input
+                  className="field-input"
+                  placeholder="小写英文与短横线，如 software-factory（输入大写会自动规范化）"
+                  value={pubSlug}
+                  onChange={(e) => {
+                    setPubErr(null);
+                    setPubSlug(e.target.value);
+                  }}
+                  required
+                />
+                {publicSettings?.publish_mode !== 'custom_markdown' &&
+                  publicSettings?.site_url &&
+                  normalizeSlugInput(pubSlug) && (
+                    <div className="publish-url-preview">
+                      线上预览地址：{publicSettings.site_url.replace(/\/+$/, '')}/read/
+                      {normalizeSlugInput(pubSlug)}/
+                    </div>
+                  )}
+              </div>
+
+              <div className="modal-field">
+                <label>主题标签（逗号分隔）</label>
+                <input
+                  className="field-input"
+                  placeholder="如：软件工厂, AI工程化, Agent架构"
+                  value={pubTags}
+                  onChange={(e) => setPubTags(e.target.value)}
+                />
+              </div>
+
+              <div className="modal-field">
+                <label>全文导读简介（展示在首页卡片与 MCP 检索摘要中）</label>
+                <textarea
+                  className="field-textarea"
+                  rows={3}
+                  placeholder="一句话概括核心观点与价值"
+                  value={pubDesc}
+                  onChange={(e) => setPubDesc(e.target.value)}
+                  required
+                />
+              </div>
+
+              {publicSettings?.publish_mode !== 'custom_markdown' && (
+                <div className="modal-field">
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      fontSize: 13,
+                      fontWeight: 500,
+                      color: 'var(--ink)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={pubAutoPush}
+                      onChange={(e) => setPubAutoPush(e.target.checked)}
+                    />
+                    <span>
+                      自动执行 <code>git commit &amp; push</code>，直接触发线上 Vercel 部署与 Remote MCP 更新
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {pubMsg && (
+                <div className="test-result ok" style={{ marginTop: 14 }}>
+                  <div>✓ {pubMsg}</div>
+                  {pubLiveUrl && (
+                    <div style={{ marginTop: 8 }}>
+                      <a
+                        href={pubLiveUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="card-btn primary"
+                      >
+                        打开线上文章 ↗
+                      </a>
+                    </div>
+                  )}
+                </div>
+              )}
+              {pubErr && (
+                <div className="test-result err" style={{ marginTop: 14 }}>
+                  ✕ {pubErr}
+                </div>
+              )}
+            </div>
+
+            <footer className="settings-pane-footer">
+              <button
+                type="button"
+                className="text-toggle-btn"
+                onClick={() => {
+                  setShowPublishPanel(false);
+                  setSettingsTab('publish');
+                  setSettingsOpen(true);
+                }}
+              >
+                修改站点发布配置 →
+              </button>
+              <div style={{ display: 'flex', gap: 10 }}>
+                <button
+                  type="button"
+                  className="pill-secondary"
+                  onClick={() => setShowPublishPanel(false)}
+                >
+                  关闭
+                </button>
+                <button className="pill-primary" type="submit" disabled={publishing}>
+                  {publishing
+                    ? pubAutoPush && publicSettings?.publish_mode !== 'custom_markdown'
+                      ? '写入索引并推送中…'
+                      : '写入资源中…'
+                    : publicSettings?.publish_mode === 'custom_markdown'
+                      ? '导出至自定义目录'
+                      : pubAutoPush
+                        ? '一键发布并推送至线上站点'
+                        : '仅写入本地仓库并刷新 MCP'}
+                </button>
+              </div>
+            </footer>
+          </form>
+        </div>
+      )}
+
+      {showVerifyPanel && activeJob?.verify_report && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Verify 自动化质检报告"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowVerifyPanel(false);
+          }}
+        >
+          <div className="studio-modal">
+            <header className="settings-pane-header">
+              <div>
+                <h2>Verify 自动化质检报告</h2>
+                <p>
+                  时间轴覆盖 {activeJob.verify_report.transcript_coverage_pct}% · PDF{' '}
+                  {activeJob.verify_report.pdf_pages} 页 · 配图{' '}
+                  {activeJob.verify_report.final_figures_included}/
+                  {activeJob.verify_report.total_figures_requested} 张
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span className={`status-chip ${activeJob.verify_report.passed ? 'ok' : 'warn'}`}>
+                  <span className="dot" />
+                  {activeJob.verify_report.passed ? '全部通过' : '存在告警'}
+                </span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  onClick={() => setShowVerifyPanel(false)}
+                  aria-label="关闭弹窗"
+                >
+                  ✕
+                </button>
+              </div>
+            </header>
+
+            <div className="studio-modal-body">
+              <div className="verify-list">
+                {activeJob.verify_report.checks.map((c) => (
+                  <div key={c.name} className="verify-item">
+                    <strong>
+                      {c.passed ? '✓ ' : '⚠ '}
+                      {c.name}
+                    </strong>
+                    <span>{c.detail}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <footer className="settings-pane-footer">
+              <span style={{ fontSize: 12, color: 'var(--faint)' }}>
+                若存在语言漂移或过度压缩告警，可通过「重跑与详情」单步重跑高保真成稿
+              </span>
+              <button
+                type="button"
+                className="pill-secondary"
+                onClick={() => setShowVerifyPanel(false)}
+              >
+                关闭
+              </button>
+            </footer>
+          </div>
         </div>
       )}
     </div>
