@@ -454,6 +454,59 @@ async def run_render_and_verify(
     return report
 
 
+def _git_commit_and_push_published(
+    repo_dir: Path,
+    slug: str,
+    rel_paths: list[str],
+) -> tuple[bool, str | None, str]:
+    """Safely stage & commit ONLY the published note's paths and push to trigger Vercel deploy."""
+    if not shutil.which("git"):
+        return False, None, "本机未检测到 git，已仅写入本地目录。"
+    if not (repo_dir / ".git").exists():
+        return False, None, "目标目录不是 Git 仓库，已仅写入本地目录。"
+
+    existing_rel = [p for p in rel_paths if (repo_dir / p).exists()]
+    if not existing_rel:
+        return False, None, "未找到可提交的发布文件。"
+
+    def _run_git(args: list[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+
+    add_res = _run_git(["add", "--", *existing_rel], timeout=30)
+    if add_res.returncode != 0:
+        return False, None, f"git add 失败：{(add_res.stderr or add_res.stdout).strip()[-240:]}"
+
+    diff_res = _run_git(["diff", "--cached", "--name-only", "--", *existing_rel], timeout=15)
+    commit_hash: str | None = None
+    if (diff_res.stdout or "").strip():
+        commit_res = _run_git(
+            ["commit", "-m", f"content(notes): publish {slug}", "--", *existing_rel],
+            timeout=30,
+        )
+        if commit_res.returncode != 0:
+            return False, None, f"git commit 失败：{(commit_res.stderr or commit_res.stdout).strip()[-240:]}"
+        rev_res = _run_git(["rev-parse", "--short", "HEAD"], timeout=10)
+        commit_hash = (rev_res.stdout or "").strip() or None
+
+    push_res = _run_git(["push"], timeout=90)
+    if push_res.returncode != 0:
+        err_tail = (push_res.stderr or push_res.stdout).strip()[-240:]
+        return False, commit_hash, f"本地已提交但 git push 失败：{err_tail}"
+
+    if not commit_hash:
+        rev_res = _run_git(["rev-parse", "--short", "HEAD"], timeout=10)
+        commit_hash = (rev_res.stdout or "").strip() or None
+    return True, commit_hash, f"已推送至远程 Git 仓库（{commit_hash or 'pushed'}），Vercel 约 30–60 秒内自动上线。"
+
+
 def publish_job_to_nailong_share(
     *,
     job_dir: Path,
@@ -463,6 +516,7 @@ def publish_job_to_nailong_share(
     tags: list[str],
     date_str: str | None = None,
     rebuild_mcp_index: bool = True,
+    auto_git_push: bool = False,
 ) -> dict[str, object]:
     if not settings.nailong_share_dir:
         raise RuntimeError("未配置发布目标目录，请在「设置 → 站点发布」填入本地目录路径。")
@@ -538,13 +592,33 @@ def publish_job_to_nailong_share(
         mcp_rebuilt = res.returncode == 0
         mcp_output = (res.stdout or res.stderr).strip()[-600:]
 
+    git_pushed = False
+    git_commit: str | None = None
+    git_message = "仅写入本地目录（未开启自动推送至远程 Git / Vercel）。"
+    if not is_custom and auto_git_push:
+        rel_paths = [
+            f"src/content/notes/{slug}.md",
+            f"public/media/{slug}",
+            "data/embedding-cache.json",
+        ]
+        git_pushed, git_commit, git_message = _git_commit_and_push_published(
+            share_dir, slug, rel_paths
+        )
+
+    base_site = (settings.site_url or "").strip().rstrip("/")
+    live_note_url = f"{base_site}/notes/{slug}" if (base_site and not is_custom) else None
+
     return {
         "slug": slug,
         "publish_mode": settings.publish_mode,
         "site_url": settings.site_url,
+        "live_note_url": live_note_url,
         "note_path": str(note_target),
         "media_dir": str(media_target),
         "copied_assets": copied_assets,
         "mcp_rebuilt": mcp_rebuilt,
         "mcp_output": mcp_output,
+        "git_pushed": git_pushed,
+        "git_commit": git_commit,
+        "git_message": git_message,
     }

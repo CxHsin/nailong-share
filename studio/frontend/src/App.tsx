@@ -161,7 +161,9 @@ export function App() {
   const [pubSlug, setPubSlug] = useState('');
   const [pubDesc, setPubDesc] = useState('');
   const [pubTags, setPubTags] = useState('');
+  const [pubAutoPush, setPubAutoPush] = useState(true);
   const [pubMsg, setPubMsg] = useState<string | null>(null);
+  const [pubLiveUrl, setPubLiveUrl] = useState<string | null>(null);
   const [pubErr, setPubErr] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -645,6 +647,7 @@ export function App() {
     }
     setPublishing(true);
     setPubMsg(null);
+    setPubLiveUrl(null);
     setPubErr(null);
     try {
       const r = await fetch(`/api/jobs/${activeJob.id}/publish`, {
@@ -658,6 +661,8 @@ export function App() {
             .map((t) => t.trim())
             .filter(Boolean),
           rebuild_mcp_index: true,
+          auto_git_push:
+            publicSettings?.publish_mode !== 'custom_markdown' && pubAutoPush,
         }),
       });
       const data = await r.json().catch(() => ({}));
@@ -665,9 +670,13 @@ export function App() {
         setPubErr(formatApiError(data.detail, `发布失败（HTTP ${r.status}）`));
         return;
       }
+      const gitNote = data.git_message ? ` · ${data.git_message}` : '';
       setPubMsg(
-        `已写入 ${data.note_path}（资源 ${data.copied_assets?.length ?? 0} 个 · Hybrid MCP 索引重建：${data.mcp_rebuilt ? '成功' : '跳过'}）`,
+        `已写入 ${data.note_path}（资源 ${data.copied_assets?.length ?? 0} 个 · MCP 索引：${data.mcp_rebuilt ? '已重建' : '跳过'}${gitNote}）`,
       );
+      if (data.git_pushed && data.live_note_url) {
+        setPubLiveUrl(String(data.live_note_url));
+      }
       refreshActiveJob(activeJob.id);
     } catch (err) {
       setPubErr(`网络请求失败：${err}`);
@@ -1286,15 +1295,52 @@ export function App() {
                     onChange={(e) => setPubDesc(e.target.value)}
                     required
                   />
+                  {publicSettings?.publish_mode !== 'custom_markdown' && (
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        fontSize: 12.5,
+                        color: 'var(--muted)',
+                        marginBottom: 12,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={pubAutoPush}
+                        onChange={(e) => setPubAutoPush(e.target.checked)}
+                      />
+                      <span>
+                        自动执行 <code>git commit &amp; push</code>，直接触发线上 Vercel 站点部署与
+                        Remote MCP 更新
+                      </span>
+                    </label>
+                  )}
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                     <button className="pill-primary" type="submit" disabled={publishing}>
                       {publishing
-                        ? '写入资源中…'
+                        ? pubAutoPush && publicSettings?.publish_mode !== 'custom_markdown'
+                          ? '写入索引并推送至线上站点…'
+                          : '写入资源中…'
                         : publicSettings?.publish_mode === 'custom_markdown'
                           ? '导出至自定义目录'
-                          : '一键发布并刷新 Hybrid MCP'}
+                          : pubAutoPush
+                            ? '一键发布并推送至线上站点'
+                            : '仅写入本地仓库并刷新 MCP'}
                     </button>
                     {pubMsg && <span style={{ fontSize: 12.5, color: 'var(--ok)' }}>{pubMsg}</span>}
+                    {pubLiveUrl && (
+                      <a
+                        href={pubLiveUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="card-btn primary"
+                      >
+                        打开线上文章 ↗
+                      </a>
+                    )}
                     {pubErr && <span style={{ fontSize: 12.5, color: 'var(--err)' }}>✕ {pubErr}</span>}
                   </div>
                 </form>

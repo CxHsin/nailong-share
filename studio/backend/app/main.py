@@ -373,6 +373,7 @@ async def publish_job(job_id: str, req: PublishRequest) -> dict[str, object]:
             tags=req.tags,
             date_str=req.date,
             rebuild_mcp_index=req.rebuild_mcp_index,
+            auto_git_push=req.auto_git_push,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

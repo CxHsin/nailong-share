@@ -200,6 +200,7 @@ class PublishRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
     date: str | None = None
     rebuild_mcp_index: bool = True
+    auto_git_push: bool = False
 
     @field_validator("slug", mode="before")
     @classmethod
