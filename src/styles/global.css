@@ -12,7 +12,7 @@
   --soft-line: #242424;
   --accent: #ffc017;
   --code-bg: #202020;
-  --serif: 'Charter', 'Source Han Serif', 'Songti SC', SimSun, serif;
+  --serif: 'Charter', 'Noto Serif SC', 'Songti SC', SimSun, serif;
   --mono: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
 }
 :root[data-theme='light'] {

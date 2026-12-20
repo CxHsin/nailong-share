@@ -606,7 +606,7 @@ def publish_job_to_nailong_share(
         )
 
     base_site = (settings.site_url or "").strip().rstrip("/")
-    live_note_url = f"{base_site}/notes/{slug}" if (base_site and not is_custom) else None
+    live_note_url = f"{base_site}/read/{slug}/" if (base_site and not is_custom) else None
 
     return {
         "slug": slug,

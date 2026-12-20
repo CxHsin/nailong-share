@@ -1,5 +1,8 @@
 ---
 import '../styles/global.css';
+import '@fontsource/noto-serif-sc/400.css';
+import '@fontsource/noto-serif-sc/600.css';
+import '@fontsource/noto-serif-sc/700.css';
 import 'katex/dist/katex.min.css';
 import Icon from '../components/Icon.astro';
 import McpModal from '../components/McpModal.astro';
@@ -16,6 +19,8 @@ const { title = 'Nailong Share', description = '把值得重读的内容，留�
     <meta name="theme-color" content="#171717" />
     <link rel="icon" type="image/png" sizes="256x256" href="/favicon.png" />
     <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="/favicon.ico" />
+    <link rel="preload" href="/fonts/charter-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/charter-bold.woff2" as="font" type="font/woff2" crossorigin />
     <title>{title === 'Nailong Share' ? 'Nailong Share · 留下值得重读的内容' : `${title} · Nailong Share`}</title>
     <Analytics />
     <script is:inline>

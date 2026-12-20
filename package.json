@@ -12,6 +12,7 @@
     "eval:search": "node scripts/eval-search.mjs"
   },
   "dependencies": {
+    "@fontsource/noto-serif-sc": "^5.3.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@vercel/analytics": "^2.0.1",
     "astro": "^5.16.0",
