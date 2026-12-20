@@ -415,6 +415,10 @@ def test_custom_publish_target_and_toolchain_api(tmp_path: Path):
     assert "purpose" in health["toolchain"]["yt-dlp"]
     assert "install_hint" in health["toolchain"]["yt-dlp"]
 
+    from app.models import PublishRequest
+    req = PublishRequest(slug="Factory_Engineering ", description="自动规范化大小写 slug 测试")
+    assert req.slug == "factory-engineering"
+
     # Non-whitelisted tool name must be rejected with 422
     bad_install = client.post("/api/toolchain/install", json={"tool": "rm -rf /"})
     assert bad_install.status_code == 422

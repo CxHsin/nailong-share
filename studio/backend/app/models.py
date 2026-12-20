@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from enum import Enum
+import re
 from typing import Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class JobStatus(str, Enum):
@@ -199,6 +200,17 @@ class PublishRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
     date: str | None = None
     rebuild_mcp_index: bool = True
+
+    @field_validator("slug", mode="before")
+    @classmethod
+    def _normalize_slug(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            s = v.strip().lower()
+            s = re.sub(r"[\s_]+", "-", s)
+            s = re.sub(r"[^a-z0-9-]+", "-", s)
+            s = re.sub(r"-{2,}", "-", s).strip("-")
+            return s
+        return v
 
 
 class JobDetail(BaseModel):

@@ -21,6 +21,36 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   failed: { label: '已中断', cls: 'err' },
 };
 
+function formatApiError(detail: unknown, fallback: string): string {
+  if (!detail) return fallback;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const msgs = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          const obj = item as { loc?: unknown[]; msg?: string };
+          const field = Array.isArray(obj.loc) ? String(obj.loc[obj.loc.length - 1] ?? '') : '';
+          return field ? `${field}: ${obj.msg ?? '格式不正确'}` : (obj.msg ?? '');
+        }
+        return '';
+      })
+      .filter(Boolean);
+    return msgs.length > 0 ? msgs.join('；') : fallback;
+  }
+  return fallback;
+}
+
+function normalizeSlugInput(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
 const MODE_LABELS: Record<string, string> = {
   illustrated_transcript: '图文精读',
   structured_notes: '结构化总结',
@@ -132,6 +162,7 @@ export function App() {
   const [pubDesc, setPubDesc] = useState('');
   const [pubTags, setPubTags] = useState('');
   const [pubMsg, setPubMsg] = useState<string | null>(null);
+  const [pubErr, setPubErr] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
@@ -599,15 +630,28 @@ export function App() {
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeJob || !pubSlug.trim() || !pubDesc.trim()) return;
+    if (!activeJob) return;
+    const cleanSlug = normalizeSlugInput(pubSlug);
+    if (!cleanSlug) {
+      setPubErr('请填写由英文字母或数字组成的文章 slug（例如 factory-engineering）。');
+      return;
+    }
+    if (!pubDesc.trim() || pubDesc.trim().length < 4) {
+      setPubErr('一句话简介至少需要 4 个字符。');
+      return;
+    }
+    if (cleanSlug !== pubSlug) {
+      setPubSlug(cleanSlug);
+    }
     setPublishing(true);
     setPubMsg(null);
+    setPubErr(null);
     try {
       const r = await fetch(`/api/jobs/${activeJob.id}/publish`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          slug: pubSlug.trim(),
+          slug: cleanSlug,
           description: pubDesc.trim(),
           tags: pubTags
             .split(/[,，]/)
@@ -616,15 +660,17 @@ export function App() {
           rebuild_mcp_index: true,
         }),
       });
-      const data = await r.json();
+      const data = await r.json().catch(() => ({}));
       if (!r.ok) {
-        alert(data.detail || '发布失败');
+        setPubErr(formatApiError(data.detail, `发布失败（HTTP ${r.status}）`));
         return;
       }
       setPubMsg(
         `已写入 ${data.note_path}（资源 ${data.copied_assets?.length ?? 0} 个 · Hybrid MCP 索引重建：${data.mcp_rebuilt ? '成功' : '跳过'}）`,
       );
       refreshActiveJob(activeJob.id);
+    } catch (err) {
+      setPubErr(`网络请求失败：${err}`);
     } finally {
       setPublishing(false);
     }
@@ -1242,9 +1288,14 @@ export function App() {
                   />
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                     <button className="pill-primary" type="submit" disabled={publishing}>
-                      {publishing ? '写入并重建 MCP 索引中…' : '一键发布并刷新 Hybrid MCP'}
+                      {publishing
+                        ? '写入资源中…'
+                        : publicSettings?.publish_mode === 'custom_markdown'
+                          ? '导出至自定义目录'
+                          : '一键发布并刷新 Hybrid MCP'}
                     </button>
                     {pubMsg && <span style={{ fontSize: 12.5, color: 'var(--ok)' }}>{pubMsg}</span>}
+                    {pubErr && <span style={{ fontSize: 12.5, color: 'var(--err)' }}>✕ {pubErr}</span>}
                   </div>
                 </form>
               )}
