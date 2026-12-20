@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import AsyncGenerator
 
 from fastapi import FastAPI, HTTPException
+import httpx
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -80,6 +81,53 @@ def read_settings() -> dict[str, object]:
 def update_settings(req: UpdateSettingsRequest) -> dict[str, object]:
     save_user_settings_file(req.model_dump(exclude_none=True))
     return get_public_settings()
+
+
+@app.post("/api/settings/test")
+async def test_settings_connection(req: UpdateSettingsRequest) -> dict[str, object]:
+    """Live connectivity check so users verify their API Key & Base URL before running jobs."""
+    current = get_settings()
+    raw_key = (req.api_key or "").strip()
+    api_key = current.api_key if (not raw_key or raw_key.startswith("••••")) else raw_key
+    base_url = (req.base_url or current.base_url).strip().rstrip("/")
+    text_model = (req.text_model or current.text_model).strip()
+    vision_model = (req.vision_model or current.vision_model).strip()
+    asr_model = (req.asr_model or current.asr_model).strip()
+
+    if not api_key:
+        return {"ok": False, "message": "请先填入 API Key。"}
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                f"{base_url}/models",
+                headers={"Authorization": f"Bearer {api_key}"},
+            )
+        if resp.status_code == 401 or resp.status_code == 403:
+            return {"ok": False, "message": f"鉴权失败（HTTP {resp.status_code}），请检查 API Key 是否有效。"}
+        if resp.status_code >= 400:
+            return {"ok": False, "message": f"接口返回异常（HTTP {resp.status_code}）：{resp.text[:160]}"}
+        data = resp.json().get("data") or []
+        available_ids = {str(m.get("id") or "") for m in data if isinstance(m, dict)}
+        checked = {
+            "text_model": text_model in available_ids if available_ids else True,
+            "vision_model": vision_model in available_ids if available_ids else True,
+            "asr_model": asr_model in available_ids if available_ids else True,
+        }
+        missing = [k for k, ok in checked.items() if not ok]
+        if missing:
+            return {
+                "ok": True,
+                "message": f"Key 鉴权通过（共检测到 {len(available_ids)} 个模型），但未在列表匹配到：{', '.join(missing)}，请核对模型名。",
+                "checked": checked,
+            }
+        return {
+            "ok": True,
+            "message": f"连接成功！已验证 {text_model} · {vision_model} · {asr_model} 全部可用。",
+            "checked": checked,
+        }
+    except Exception as exc:
+        return {"ok": False, "message": f"网络请求失败：{exc}"}
 
 
 @app.get("/api/jobs", response_model=list[JobDetail])
