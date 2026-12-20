@@ -155,12 +155,14 @@ def _render_website_markdown(
     description: str | None = None,
     tags: list[str] | None = None,
     date_str: str | None = None,
+    media_url_prefix: str | None = None,
 ) -> str:
     slot_by_sec: dict[str, list[FrameSlot]] = {}
     for s in slots:
         if s.included and s.selected_filename:
             slot_by_sec.setdefault(s.section_id, []).append(s)
 
+    prefix = (media_url_prefix if media_url_prefix is not None else f"/media/{slug}").rstrip("/")
     fm_data = {
         "title": draft.title,
         "description": (description or draft.description).strip(),
@@ -169,8 +171,8 @@ def _render_website_markdown(
         "source": meta.url,
         "duration": meta.duration_label,
         "tags": tags if tags is not None else draft.suggested_tags,
-        "cover": f"/media/{slug}/cover.jpg",
-        "pdf": f"/media/{slug}/note.pdf",
+        "cover": f"{prefix}/cover.jpg",
+        "pdf": f"{prefix}/note.pdf",
     }
     frontmatter = "\n".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in fm_data.items())
 
@@ -195,7 +197,7 @@ def _render_website_markdown(
                     )
                     frame_ts = cand.frame_label if cand else slot.time_range.split("--")[0]
                     caption_full = f"{slot.caption}（源帧 {frame_ts}；讲解区间 {slot.time_range}）"
-                    img_src = f"/media/{slug}/{slot.slot_id}.jpg"
+                    img_src = f"{prefix}/{slot.slot_id}.jpg"
                     md_lines.append(
                         "<figure>\n"
                         f'<img src="{img_src}" alt="{html.escape(caption_full, quote=True)}" loading="lazy" decoding="async" width="{w}" height="{h}" />\n'
@@ -435,10 +437,15 @@ def publish_job_to_nailong_share(
     date_str: str | None = None,
     rebuild_mcp_index: bool = True,
 ) -> dict[str, object]:
-    if not settings.nailong_share_dir or not settings.nailong_share_dir.is_dir():
-        raise RuntimeError("未找到目标 Nailong Share 仓库目录，请在 .env.local 配置 NAILONG_SHARE_DIR。")
+    if not settings.nailong_share_dir:
+        raise RuntimeError("未配置发布目标目录，请在「设置 → 站点发布」填入本地目录路径。")
 
     share_dir = settings.nailong_share_dir
+    is_custom = settings.publish_mode == "custom_markdown"
+    if not is_custom and not share_dir.is_dir():
+        raise RuntimeError(f"发布目录不存在：{share_dir}。请在「设置 → 站点发布」检查路径。")
+    share_dir.mkdir(parents=True, exist_ok=True)
+
     out_dir = job_dir / "06_output"
     meta = MediaMetadata.model_validate_json((job_dir / "01_probe.json").read_text(encoding="utf-8"))
     draft = DraftArtifact.model_validate_json((job_dir / "03_draft.json").read_text(encoding="utf-8"))
@@ -446,7 +453,15 @@ def publish_job_to_nailong_share(
     frames_path = review_path if review_path.is_file() else (job_dir / "04_frames.json")
     slots = [FrameSlot.model_validate(x) for x in json.loads(frames_path.read_text(encoding="utf-8"))]
 
-    media_target = share_dir / "public" / "media" / slug
+    if is_custom:
+        notes_dir = share_dir / settings.custom_notes_subdir
+        media_target = share_dir / settings.custom_media_subdir / slug
+        media_prefix = f"../{settings.custom_media_subdir}/{slug}"
+    else:
+        notes_dir = share_dir / "src" / "content" / "notes"
+        media_target = share_dir / "public" / "media" / slug
+        media_prefix = f"/media/{slug}"
+
     media_target.mkdir(parents=True, exist_ok=True)
     copied_assets: list[str] = []
 
@@ -472,14 +487,19 @@ def publish_job_to_nailong_share(
         description=description,
         tags=tags,
         date_str=date_str,
+        media_url_prefix=media_prefix,
     )
-    note_target = share_dir / "src" / "content" / "notes" / f"{slug}.md"
+    note_target = notes_dir / f"{slug}.md"
     note_target.parent.mkdir(parents=True, exist_ok=True)
     note_target.write_text(md_text, encoding="utf-8")
 
     mcp_rebuilt = False
     mcp_output = ""
-    if rebuild_mcp_index and (share_dir / "scripts" / "build-mcp-index.mjs").is_file():
+    if (
+        not is_custom
+        and rebuild_mcp_index
+        and (share_dir / "scripts" / "build-mcp-index.mjs").is_file()
+    ):
         res = subprocess.run(
             ["node", "scripts/build-mcp-index.mjs"],
             cwd=str(share_dir),
@@ -493,6 +513,8 @@ def publish_job_to_nailong_share(
 
     return {
         "slug": slug,
+        "publish_mode": settings.publish_mode,
+        "site_url": settings.site_url,
         "note_path": str(note_target),
         "media_dir": str(media_target),
         "copied_assets": copied_assets,

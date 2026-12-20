@@ -402,3 +402,84 @@ def test_language_drift_detection_and_verify_gate(tmp_path: Path):
     assert good_lang_check.passed is True
     good_cov_check = next(c for c in good_report.checks if "时间轴覆盖率" in c.name)
     assert good_cov_check.passed is True
+
+
+def test_custom_publish_target_and_toolchain_api(tmp_path: Path):
+    from app.config import Settings
+    from app.pipeline.s6_render_verify import publish_job_to_nailong_share
+
+    client = TestClient(app)
+    health = client.get("/api/health").json()
+    assert "purpose" in health["toolchain"]["yt-dlp"]
+    assert "install_hint" in health["toolchain"]["yt-dlp"]
+
+    # Non-whitelisted tool name must be rejected with 422
+    bad_install = client.post("/api/toolchain/install", json={"tool": "rm -rf /"})
+    assert bad_install.status_code == 422
+
+    # Custom Markdown directory publish mode writes relative asset paths cleanly
+    job_dir = tmp_path / "job_custom"
+    out_dir = job_dir / "06_output"
+    (out_dir / "figures").mkdir(parents=True)
+    Image.new("RGB", (640, 360), color=(40, 90, 140)).save(out_dir / "cover.jpg")
+    (out_dir / "note.pdf").write_bytes(b"%PDF-1.4 mock")
+
+    meta = MediaMetadata(
+        platform="youtube",
+        source_id="abc",
+        url="https://www.youtube.com/watch?v=abc",
+        title="自定义发布测试",
+        channel="测试作者",
+        duration_sec=120,
+        duration_label="02:00",
+        cover_path="cover.jpg",
+    )
+    draft = DraftArtifact(
+        title="自定义发布测试",
+        description="测试导出至任意 Markdown 知识库目录。",
+        suggested_tags=["测试"],
+        sections=[
+            DraftSection(
+                section_id="sec_01",
+                heading="第一节",
+                start_sec=0.0,
+                end_sec=120.0,
+                time_range="00:00:00--00:02:00",
+                paragraphs=["这是正文。"],
+            )
+        ],
+    )
+    (job_dir / "01_probe.json").write_text(meta.model_dump_json(), encoding="utf-8")
+    (job_dir / "03_draft.json").write_text(draft.model_dump_json(), encoding="utf-8")
+    (job_dir / "04_frames.json").write_text("[]", encoding="utf-8")
+
+    custom_root = tmp_path / "my_obsidian_vault"
+    custom_settings = Settings(
+        api_key="",
+        base_url="https://api.openai.com/v1",
+        text_model="gpt-4o-mini",
+        vision_model="gpt-4o-mini",
+        asr_model="whisper-1",
+        nailong_share_dir=custom_root,
+        site_name="My Vault",
+        site_url="https://my-vault.example.com",
+        publish_mode="custom_markdown",
+        custom_notes_subdir="articles",
+        custom_media_subdir="assets",
+        cookies_from_browser=None,
+        bilibili_cookie=None,
+    )
+    res = publish_job_to_nailong_share(
+        job_dir=job_dir,
+        settings=custom_settings,
+        slug="custom-test",
+        description="自定义发布简介。",
+        tags=["测试"],
+    )
+    assert res["publish_mode"] == "custom_markdown"
+    assert res["mcp_rebuilt"] is False
+    note_file = custom_root / "articles" / "custom-test.md"
+    assert note_file.is_file()
+    md_content = note_file.read_text(encoding="utf-8")
+    assert '"../assets/custom-test/cover.jpg"' in md_content
+    assert (custom_root / "assets" / "custom-test" / "note.pdf").is_file()

@@ -138,8 +138,17 @@ export function App() {
   // Settings Modal state (Magpie-style 2-pane settings)
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'models' | 'sources' | 'publish' | 'env'>('models');
+  const [providerPreset, setProviderPreset] = useState<'dashscope' | 'openai' | 'custom'>('dashscope');
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [installingTool, setInstallingTool] = useState<string | null>(null);
+  const [installFeedback, setInstallFeedback] = useState<{
+    ok: boolean;
+    tool: string;
+    message: string;
+    log_tail?: string;
+  } | null>(null);
+  const [copiedHintTool, setCopiedHintTool] = useState<string | null>(null);
   const [settingsForm, setSettingsForm] = useState({
     api_key: '',
     base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
@@ -149,12 +158,26 @@ export function App() {
     cookies_from_browser: '',
     bilibili_cookie: '',
     nailong_share_dir: '',
+    site_name: 'Nailong Share',
+    site_url: 'https://nailong-share.vercel.app/',
+    publish_mode: 'nailong_share' as 'nailong_share' | 'custom_markdown',
+    custom_notes_subdir: 'notes',
+    custom_media_subdir: 'media',
   });
   const [publicSettings, setPublicSettings] = useState<PublicSettings | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
+  const baseUrlInputRef = useRef<HTMLInputElement | null>(null);
+
+  const inferPresetFromUrl = (url: string): 'dashscope' | 'openai' | 'custom' => {
+    const low = (url || '').toLowerCase();
+    if (low.includes('dashscope')) return 'dashscope';
+    if (low.includes('api.openai.com')) return 'openai';
+    return 'custom';
+  };
 
   const applyProviderPreset = (preset: 'dashscope' | 'openai' | 'custom') => {
     setTestResult(null);
+    setProviderPreset(preset);
     if (preset === 'dashscope') {
       setSettingsForm((prev) => ({
         ...prev,
@@ -171,14 +194,75 @@ export function App() {
         vision_model: 'gpt-4o-mini',
         asr_model: 'whisper-1',
       }));
+    } else {
+      setSettingsForm((prev) => {
+        const isBuiltInUrl =
+          prev.base_url.includes('dashscope') || prev.base_url.includes('api.openai.com');
+        return {
+          ...prev,
+          base_url: isBuiltInUrl ? '' : prev.base_url,
+        };
+      });
+      requestAnimationFrame(() => baseUrlInputRef.current?.focus());
     }
   };
 
-  const activePreset = settingsForm.base_url.includes('dashscope')
-    ? 'dashscope'
-    : settingsForm.base_url.includes('api.openai.com')
-      ? 'openai'
-      : 'custom';
+  const applyCustomEndpointTemplate = (
+    baseUrl: string,
+    textModel: string,
+    visionModel: string,
+    asrModel: string,
+  ) => {
+    setTestResult(null);
+    setProviderPreset('custom');
+    setSettingsForm((prev) => ({
+      ...prev,
+      base_url: baseUrl,
+      text_model: textModel,
+      vision_model: visionModel,
+      asr_model: asrModel,
+    }));
+  };
+
+  const activePreset = providerPreset;
+
+  const handleInstallTool = async (toolName: string) => {
+    setInstallingTool(toolName);
+    setInstallFeedback(null);
+    try {
+      const r = await fetch('/api/toolchain/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool: toolName }),
+      });
+      const data = await r.json();
+      setInstallFeedback({
+        ok: Boolean(data.ok),
+        tool: toolName,
+        message: String(data.message || '执行完成'),
+        log_tail: data.log_tail ? String(data.log_tail) : undefined,
+      });
+      await refreshHealth();
+    } catch (err) {
+      setInstallFeedback({
+        ok: false,
+        tool: toolName,
+        message: `安装请求失败：${err}`,
+      });
+    } finally {
+      setInstallingTool(null);
+    }
+  };
+
+  const handleCopyInstallHint = async (toolName: string, hint: string) => {
+    try {
+      await navigator.clipboard.writeText(hint);
+      setCopiedHintTool(toolName);
+      setTimeout(() => setCopiedHintTool(null), 1600);
+    } catch {
+      /* ignore */
+    }
+  };
 
   const handleTestConnection = async () => {
     setTestingConn(true);
@@ -297,6 +381,7 @@ export function App() {
     if (r.ok) {
       const s: PublicSettings = await r.json();
       setPublicSettings(s);
+      setProviderPreset(inferPresetFromUrl(s.base_url));
       setSettingsForm({
         api_key: s.api_key_masked || '',
         base_url: s.base_url,
@@ -306,6 +391,11 @@ export function App() {
         cookies_from_browser: s.cookies_from_browser,
         bilibili_cookie: s.bilibili_cookie_configured ? '••••••••' : '',
         nailong_share_dir: s.nailong_share_dir,
+        site_name: s.site_name || 'Nailong Share',
+        site_url: s.site_url ?? '',
+        publish_mode: s.publish_mode === 'custom_markdown' ? 'custom_markdown' : 'nailong_share',
+        custom_notes_subdir: s.custom_notes_subdir || 'notes',
+        custom_media_subdir: s.custom_media_subdir || 'media',
       });
     }
   };
@@ -620,14 +710,16 @@ export function App() {
             <span>设置与环境</span>
           </button>
 
-          <a
-            className="header-pill-btn"
-            href="https://nailong-share.vercel.app/"
-            target="_blank"
-            rel="noreferrer"
-          >
-            <span>Nailong Share ↗</span>
-          </a>
+          {(publicSettings?.site_url ?? 'https://nailong-share.vercel.app/') && (
+            <a
+              className="header-pill-btn"
+              href={publicSettings?.site_url || 'https://nailong-share.vercel.app/'}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <span>{publicSettings?.site_name || 'Nailong Share'} ↗</span>
+            </a>
+          )}
 
           <button
             type="button"
@@ -1516,9 +1608,70 @@ export function App() {
                           onClick={() => applyProviderPreset('custom')}
                         >
                           <div className="preset-title">自定义兼容</div>
-                          <div className="preset-sub">OpenRouter / 硅基等</div>
+                          <div className="preset-sub">OpenRouter / 硅基 / 本地</div>
                         </button>
                       </div>
+                      {activePreset === 'custom' && (
+                        <div className="custom-endpoint-chips">
+                          <span className="custom-chip-label">快捷填充：</span>
+                          <button
+                            type="button"
+                            className="custom-chip-btn"
+                            onClick={() =>
+                              applyCustomEndpointTemplate(
+                                'https://openrouter.ai/api/v1',
+                                'google/gemini-2.5-flash',
+                                'google/gemini-2.5-flash',
+                                'whisper-1',
+                              )
+                            }
+                          >
+                            OpenRouter
+                          </button>
+                          <button
+                            type="button"
+                            className="custom-chip-btn"
+                            onClick={() =>
+                              applyCustomEndpointTemplate(
+                                'https://api.siliconflow.cn/v1',
+                                'Qwen/Qwen2.5-72B-Instruct',
+                                'Qwen/Qwen2.5-VL-72B-Instruct',
+                                'FunAudioLLM/SenseVoiceSmall',
+                              )
+                            }
+                          >
+                            硅基流动
+                          </button>
+                          <button
+                            type="button"
+                            className="custom-chip-btn"
+                            onClick={() =>
+                              applyCustomEndpointTemplate(
+                                'https://api.deepseek.com/v1',
+                                'deepseek-chat',
+                                'qwen3-vl-plus',
+                                'qwen3-asr-flash',
+                              )
+                            }
+                          >
+                            DeepSeek
+                          </button>
+                          <button
+                            type="button"
+                            className="custom-chip-btn"
+                            onClick={() =>
+                              applyCustomEndpointTemplate(
+                                'http://127.0.0.1:11434/v1',
+                                'qwen2.5:14b',
+                                'qwen2.5vl:7b',
+                                'whisper-1',
+                              )
+                            }
+                          >
+                            本地 Ollama
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     <div className="modal-field">
@@ -1568,12 +1721,18 @@ export function App() {
                       <div className="settings-row">
                         <div>
                           <div className="settings-row-label">Base URL</div>
-                          <div className="settings-row-sub">OpenAI 兼容接口地址</div>
+                          <div className="settings-row-sub">任意 OpenAI 兼容接口地址（如 .../v1）</div>
                         </div>
                         <input
+                          ref={baseUrlInputRef}
                           className="settings-inline-input"
+                          placeholder="https://your-gateway/v1"
                           value={settingsForm.base_url}
-                          onChange={(e) => setSettingsForm({ ...settingsForm, base_url: e.target.value })}
+                          onChange={(e) => {
+                            const nextUrl = e.target.value;
+                            setSettingsForm({ ...settingsForm, base_url: nextUrl });
+                            setProviderPreset(inferPresetFromUrl(nextUrl));
+                          }}
                         />
                       </div>
                       <div className="settings-row">
@@ -1652,38 +1811,229 @@ export function App() {
                 )}
 
                 {settingsTab === 'publish' && (
-                  <div className="settings-group">
-                    <div className="settings-row">
-                      <div>
-                        <div className="settings-row-label">Nailong Share 仓库目录</div>
-                        <div className="settings-row-sub">一键发布笔记、PDF 与重建 Hybrid MCP 索引的目标路径</div>
+                  <>
+                    <div className="modal-field">
+                      <label>发布目标类型</label>
+                      <div className="preset-grid two-col">
+                        <button
+                          type="button"
+                          className={`preset-btn ${settingsForm.publish_mode === 'nailong_share' ? 'active' : ''}`}
+                          onClick={() =>
+                            setSettingsForm({ ...settingsForm, publish_mode: 'nailong_share' })
+                          }
+                        >
+                          <div className="preset-title">Nailong Share 站点</div>
+                          <div className="preset-sub">写入 Astro 仓库 + 自动重建 MCP 索引</div>
+                        </button>
+                        <button
+                          type="button"
+                          className={`preset-btn ${settingsForm.publish_mode === 'custom_markdown' ? 'active' : ''}`}
+                          onClick={() =>
+                            setSettingsForm({ ...settingsForm, publish_mode: 'custom_markdown' })
+                          }
+                        >
+                          <div className="preset-title">自定义 Markdown 目录</div>
+                          <div className="preset-sub">导出至 Obsidian / Hexo / 任意博客目录</div>
+                        </button>
                       </div>
-                      <input
-                        className="settings-inline-input"
-                        value={settingsForm.nailong_share_dir}
-                        onChange={(e) =>
-                          setSettingsForm({ ...settingsForm, nailong_share_dir: e.target.value })
-                        }
-                      />
                     </div>
-                  </div>
+
+                    <div className="settings-group" style={{ marginTop: 14 }}>
+                      <div className="settings-row">
+                        <div>
+                          <div className="settings-row-label">站点名称</div>
+                          <div className="settings-row-sub">显示在顶栏外链按钮上的名称</div>
+                        </div>
+                        <input
+                          className="settings-inline-input"
+                          placeholder="我的精读站"
+                          value={settingsForm.site_name}
+                          onChange={(e) =>
+                            setSettingsForm({ ...settingsForm, site_name: e.target.value })
+                          }
+                        />
+                      </div>
+                      <div className="settings-row">
+                        <div>
+                          <div className="settings-row-label">线上站点地址（URL）</div>
+                          <div className="settings-row-sub">Fork 部署至 Vercel 后改为你的域名；留空则隐藏外链</div>
+                        </div>
+                        <input
+                          className="settings-inline-input"
+                          placeholder="https://your-notes.vercel.app"
+                          value={settingsForm.site_url}
+                          onChange={(e) =>
+                            setSettingsForm({ ...settingsForm, site_url: e.target.value })
+                          }
+                        />
+                      </div>
+                      <div className="settings-row">
+                        <div style={{ minWidth: 0 }}>
+                          <div className="settings-row-label">
+                            {settingsForm.publish_mode === 'custom_markdown'
+                              ? '本地导出根目录'
+                              : '本地站点仓库目录'}
+                          </div>
+                          <div className="settings-row-sub">
+                            {settingsForm.publish_mode === 'custom_markdown'
+                              ? '如 Obsidian Vault 或任意博客根目录（不存在时发布会自动创建）'
+                              : '默认指向当前仓库根目录，也可指向本机其它 Fork 目录'}
+                          </div>
+                          {publicSettings?.default_repo_dir &&
+                            settingsForm.nailong_share_dir !== publicSettings.default_repo_dir && (
+                              <button
+                                type="button"
+                                className="custom-chip-btn"
+                                style={{ marginTop: 6 }}
+                                onClick={() =>
+                                  setSettingsForm({
+                                    ...settingsForm,
+                                    nailong_share_dir: publicSettings.default_repo_dir,
+                                  })
+                                }
+                              >
+                                恢复当前仓库目录
+                              </button>
+                            )}
+                        </div>
+                        <input
+                          className="settings-inline-input"
+                          placeholder="D:\path\to\your-site"
+                          value={settingsForm.nailong_share_dir}
+                          onChange={(e) =>
+                            setSettingsForm({ ...settingsForm, nailong_share_dir: e.target.value })
+                          }
+                        />
+                      </div>
+                      {settingsForm.publish_mode === 'custom_markdown' && (
+                        <>
+                          <div className="settings-row">
+                            <div>
+                              <div className="settings-row-label">文章子目录</div>
+                              <div className="settings-row-sub">Markdown 笔记写入的相对子路径</div>
+                            </div>
+                            <input
+                              className="settings-inline-input"
+                              value={settingsForm.custom_notes_subdir}
+                              onChange={(e) =>
+                                setSettingsForm({
+                                  ...settingsForm,
+                                  custom_notes_subdir: e.target.value,
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="settings-row">
+                            <div>
+                              <div className="settings-row-label">媒体与 PDF 子目录</div>
+                              <div className="settings-row-sub">封面、插图与 PDF 写入的相对子路径</div>
+                            </div>
+                            <input
+                              className="settings-inline-input"
+                              value={settingsForm.custom_media_subdir}
+                              onChange={(e) =>
+                                setSettingsForm({
+                                  ...settingsForm,
+                                  custom_media_subdir: e.target.value,
+                                })
+                              }
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </>
                 )}
 
                 {settingsTab === 'env' && health && (
-                  <div className="settings-group">
-                    {Object.entries(health.toolchain).map(([name, info]) => (
-                      <div key={name} className="settings-row">
+                  <>
+                    <div className="env-toolbar">
+                      <span className="settings-row-sub" style={{ margin: 0 }}>
+                        首次拉取仓库可运行 <code>.\studio\start.ps1</code>（Win）或{' '}
+                        <code>./studio/start.sh</code>（Mac/Linux）一键引导安装
+                      </span>
+                      <button
+                        type="button"
+                        className="custom-chip-btn"
+                        onClick={() => refreshHealth()}
+                      >
+                        重新检测
+                      </button>
+                    </div>
+                    <div className="settings-group">
+                      {Object.entries(health.toolchain).map(([name, info]) => {
+                        const isCliTool = ['yt-dlp', 'ffmpeg', 'xelatex', 'node'].includes(name);
+                        const isBusy = installingTool === name;
+                        return (
+                          <div key={name} className="settings-row env-row">
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div className="env-title-line">
+                                <span className="settings-row-label">{name}</span>
+                                <span className={`status-chip ${info.available ? 'ok' : 'err'}`}>
+                                  <span className="dot" />
+                                  {info.available ? '就绪' : '缺失'}
+                                </span>
+                              </div>
+                              {info.purpose && <div className="settings-row-sub">{info.purpose}</div>}
+                              {info.version && <div className="env-diag-path">{info.version}</div>}
+                              {!info.version && info.path && (
+                                <div className="env-diag-path">{info.path}</div>
+                              )}
+                            </div>
+                            {isCliTool && (
+                              <div className="env-actions">
+                                {(!info.available || name === 'yt-dlp') && info.can_auto_install && (
+                                  <button
+                                    type="button"
+                                    className={`card-btn ${!info.available ? 'primary' : ''}`}
+                                    disabled={installingTool !== null}
+                                    onClick={() => handleInstallTool(name)}
+                                  >
+                                    {isBusy
+                                      ? '安装中…'
+                                      : !info.available
+                                        ? '一键安装'
+                                        : '更新版本'}
+                                  </button>
+                                )}
+                                {info.install_hint && (
+                                  <button
+                                    type="button"
+                                    className="card-btn"
+                                    title={info.install_hint}
+                                    onClick={() => handleCopyInstallHint(name, info.install_hint!)}
+                                  >
+                                    {copiedHintTool === name ? '已复制命令' : '复制命令'}
+                                  </button>
+                                )}
+                                {!info.available && info.download_url && (
+                                  <a
+                                    className="card-btn"
+                                    href={info.download_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    官网 ↗
+                                  </a>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {installFeedback && (
+                      <div className={`test-result ${installFeedback.ok ? 'ok' : 'err'}`}>
                         <div>
-                          <div className="settings-row-label">{name}</div>
-                          {info.path && <div className="env-diag-path">{info.path}</div>}
+                          {installFeedback.ok ? '✓ ' : '✕ '}
+                          <strong>{installFeedback.tool}</strong>：{installFeedback.message}
                         </div>
-                        <span className={`status-chip ${info.available ? 'ok' : 'err'}`}>
-                          <span className="dot" />
-                          {info.available ? '就绪' : '未配置'}
-                        </span>
+                        {installFeedback.log_tail && (
+                          <pre className="env-install-log">{installFeedback.log_tail}</pre>
+                        )}
                       </div>
-                    ))}
-                  </div>
+                    )}
+                  </>
                 )}
               </div>
 

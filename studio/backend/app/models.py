@@ -165,8 +165,17 @@ class UpdateSettingsRequest(BaseModel):
     vision_model: str | None = None
     asr_model: str | None = None
     nailong_share_dir: str | None = None
+    site_name: str | None = None
+    site_url: str | None = None
+    publish_mode: str | None = None
+    custom_notes_subdir: str | None = None
+    custom_media_subdir: str | None = None
     cookies_from_browser: str | None = None
     bilibili_cookie: str | None = None
+
+
+class InstallToolRequest(BaseModel):
+    tool: str = Field(..., pattern=r"^(yt-dlp|ffmpeg|xelatex|node)$")
 
 
 class FrameSelectionItem(BaseModel):

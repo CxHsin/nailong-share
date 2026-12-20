@@ -19,6 +19,7 @@ from .config import (
     PROJECT_ROOT,
     get_public_settings,
     get_settings,
+    install_toolchain_item,
     probe_toolchain,
     save_user_settings_file,
 )
@@ -37,6 +38,7 @@ from .models import (
     CreateJobRequest,
     DraftArtifact,
     FrameSlot,
+    InstallToolRequest,
     JobDetail,
     JobStatus,
     MediaMetadata,
@@ -70,6 +72,12 @@ def health() -> dict[str, object]:
         "supported_platforms": list_supported_platforms(),
         "toolchain": probe_toolchain(),
     }
+
+
+@app.post("/api/toolchain/install")
+async def install_tool(req: InstallToolRequest) -> dict[str, object]:
+    """Run a whitelisted local package-manager command to install or update a required tool."""
+    return await asyncio.to_thread(install_toolchain_item, req.tool)
 
 
 @app.get("/api/settings")

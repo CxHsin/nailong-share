@@ -92,19 +92,28 @@ export interface FrameSlot {
   candidates: FrameCandidate[];
 }
 
+export interface ToolchainEntry {
+  available: boolean;
+  path?: string | null;
+  version?: string | null;
+  purpose?: string;
+  can_auto_install?: boolean;
+  install_hint?: string;
+  download_url?: string;
+  base_url?: string;
+  text_model?: string;
+  vision_model?: string;
+  asr_model?: string;
+  publish_mode?: string;
+  is_astro_repo?: boolean;
+  site_name?: string;
+  site_url?: string;
+}
+
 export interface HealthPayload {
   status: string;
   supported_platforms: string[];
-  toolchain: Record<
-    string,
-    {
-      available: boolean;
-      path?: string | null;
-      text_model?: string;
-      vision_model?: string;
-      asr_model?: string;
-    }
-  >;
+  toolchain: Record<string, ToolchainEntry>;
 }
 
 export interface PublicSettings {
@@ -115,6 +124,12 @@ export interface PublicSettings {
   vision_model: string;
   asr_model: string;
   nailong_share_dir: string;
+  default_repo_dir: string;
+  site_name: string;
+  site_url: string;
+  publish_mode: 'nailong_share' | 'custom_markdown' | string;
+  custom_notes_subdir: string;
+  custom_media_subdir: string;
   cookies_from_browser: string;
   bilibili_cookie_configured: boolean;
 }
