@@ -10,6 +10,7 @@ from ..llm import OpenAICompatClient, UsageAccumulator
 from ..llm.prompts import (
     CHINESE_DRIFT_REPAIR_PROMPT,
     GLOBAL_META_SYNTHESIS_PROMPT,
+    OUTLINE_CONSOLIDATE_PROMPT,
     STRUCTURED_NOTES_SYSTEM_PROMPT,
     TRANSCRIPT_EDIT_SYSTEM_PROMPT,
     TRANSCRIPT_FIDELITY_EXPAND_PROMPT,
@@ -223,6 +224,68 @@ def _chunk_cues(
     return chunks
 
 
+def _target_max_sections(duration_sec: float) -> int:
+    """Compute a clean, reader-friendly chapter cap based on video duration
+    (decouples fine-grained 4-min editing chunks from macro-level TOC structure).
+    """
+    duration_min = max(duration_sec / 60.0, 1.0)
+    return min(12, max(5, int(round(duration_min / 8.0)) + 3))
+
+
+def apply_outline_consolidation(
+    sections: list[DraftSection],
+    plan_chapters: list[dict[str, Any]],
+) -> list[DraftSection] | None:
+    """Deterministically merge adjacent DraftSections according to a validated chapter plan.
+    Guarantees 100% lossless preservation (zero dropped/reordered/rewritten paragraphs).
+    Returns None if the plan fails strict contiguous 1-to-1 validation.
+    """
+    if not sections or not isinstance(plan_chapters, list) or not plan_chapters:
+        return None
+    expected_ids = [s.section_id for s in sections]
+    by_id = {s.section_id: s for s in sections}
+
+    flattened: list[str] = []
+    merged: list[DraftSection] = []
+    for idx, ch in enumerate(plan_chapters, start=1):
+        if not isinstance(ch, dict):
+            return None
+        ids = ch.get("section_ids")
+        if not isinstance(ids, list) or not ids:
+            return None
+        str_ids = [str(x).strip() for x in ids if str(x).strip()]
+        if not str_ids:
+            return None
+        group: list[DraftSection] = []
+        for sid in str_ids:
+            if sid not in by_id:
+                return None
+            group.append(by_id[sid])
+        flattened.extend(str_ids)
+
+        raw_heading = _sanitize_inline_markdown(str(ch.get("heading") or group[0].heading))
+        heading = raw_heading or group[0].heading
+        start_sec = group[0].start_sec
+        end_sec = max(s.end_sec for s in group)
+        merged.append(
+            DraftSection(
+                section_id=f"sec_{idx:02d}",
+                heading=heading,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                time_range=f"{format_timestamp(start_sec)}--{format_timestamp(end_sec)}",
+                paragraphs=[p for s in group for p in s.paragraphs],
+                editor_notes=[n for s in group for n in s.editor_notes],
+                figure_requests=[f for s in group for f in s.figure_requests],
+            )
+        )
+
+    # Strict invariant: flattened IDs must exactly match original chronological order
+    if flattened != expected_ids:
+        return None
+    return merged
+
+
 def _format_cues_for_prompt(cues: list[TranscriptCue]) -> str:
     lines = []
     for c in cues:
@@ -297,7 +360,14 @@ async def run_edit(
             f"[edit] Chunk {idx}/{len(chunks)} ({start_ts} - {end_ts}, {len(chunk)} cues, {chunk_src_chars} src chars)..."
         )
 
-        prev_ctx = f"上一分段末尾章节标题：{prev_heading}\n" if prev_heading else ""
+        prev_ctx = ""
+        if prev_heading and all_sections:
+            tail_excerpt = all_sections[-1].paragraphs[-1][-120:] if all_sections[-1].paragraphs else ""
+            prev_ctx = (
+                f"上一分段末尾章节标题：{prev_heading}\n"
+                f"上一分段末尾内容摘录：…{tail_excerpt}\n"
+                "（若本小段开头仍在延续上述同一话题，请给第一节设置 \"continues_previous\": true 以无缝续接，避免碎目录）\n"
+            )
         if mode == "structured_notes":
             style_constraint = f"本段提炼 1~2 个简体中文知识模块，最多建议配图数：{per_chunk_fig_budget}"
         else:
@@ -410,8 +480,7 @@ async def run_edit(
                 tags_seen.append(tag)
 
         raw_sections = parsed.get("sections") or []
-        for raw_sec in raw_sections:
-            sec_counter += 1
+        for raw_idx, raw_sec in enumerate(raw_sections):
             s_start, s_end = _clamp_time_range(
                 raw_sec.get("start_sec"),
                 raw_sec.get("end_sec"),
@@ -449,6 +518,24 @@ async def run_edit(
                     )
                 )
 
+            cleaned_notes = [
+                _sanitize_inline_markdown(str(n))
+                for n in (raw_sec.get("editor_notes") or [])
+                if str(n).strip()
+            ]
+
+            # Seamless cross-chunk continuation: merge directly onto previous chapter without fragmenting TOC
+            if raw_idx == 0 and bool(raw_sec.get("continues_previous")) and all_sections:
+                prev_sec = all_sections[-1]
+                prev_sec.paragraphs.extend(paragraphs)
+                prev_sec.editor_notes.extend(cleaned_notes)
+                prev_sec.figure_requests.extend(fig_reqs)
+                prev_sec.end_sec = max(prev_sec.end_sec, s_end)
+                prev_sec.time_range = f"{format_timestamp(prev_sec.start_sec)}--{format_timestamp(prev_sec.end_sec)}"
+                prev_heading = prev_sec.heading
+                continue
+
+            sec_counter += 1
             heading = _sanitize_inline_markdown(str(raw_sec.get("heading") or f"第 {sec_counter} 节"))
             prev_heading = heading
             all_sections.append(
@@ -459,17 +546,56 @@ async def run_edit(
                     end_sec=s_end,
                     time_range=f"{format_timestamp(s_start)}--{format_timestamp(s_end)}",
                     paragraphs=paragraphs,
-                    editor_notes=[
-                        _sanitize_inline_markdown(str(n))
-                        for n in (raw_sec.get("editor_notes") or [])
-                        if str(n).strip()
-                    ],
+                    editor_notes=cleaned_notes,
                     figure_requests=fig_reqs,
                 )
             )
 
     if not all_sections:
         raise RuntimeError("模型未返回有效精读章节，请重试本步骤。")
+
+    # Global lossless outline consolidation: decouple 4-min editing chunks from clean macro-level TOC
+    total_span_sec = max(
+        float(meta.duration_sec or 0),
+        all_sections[-1].end_sec - all_sections[0].start_sec,
+    )
+    target_max = _target_max_sections(total_span_sec)
+    if len(all_sections) > target_max:
+        target_min = max(4, target_max - 3)
+        log(
+            f"[edit] Outline consolidation: {len(all_sections)} fine-grained sections > target cap {target_max}; "
+            "merging adjacent topics losslessly..."
+        )
+        try:
+            items_desc = []
+            for s in all_sections:
+                preview = (s.paragraphs[0][:85] + "…") if s.paragraphs else ""
+                items_desc.append(f"- {s.section_id} [{s.time_range}] {s.heading} | 开头：{preview}")
+            cons_prompt = (
+                f"视频标题：{meta.title}\n"
+                f"视频总时长：{meta.duration_label}\n"
+                f"目标合并后大章数量：{target_min}~{target_max} 章（当前共 {len(all_sections)} 节）\n\n"
+                f"全部有序小节如下：\n" + "\n".join(items_desc)
+            )
+            cons_out, cons_usage = await llm_client.chat_json(
+                system_prompt=OUTLINE_CONSOLIDATE_PROMPT,
+                user_content=cons_prompt,
+                model=text_model,
+                temperature=0.15,
+            )
+            usage_acc.add(cons_usage)
+            consolidated = apply_outline_consolidation(all_sections, cons_out.get("chapters") or [])
+            if consolidated and len(consolidated) < len(all_sections):
+                before_cnt = len(all_sections)
+                all_sections = consolidated
+                log(
+                    f"[edit] Consolidated outline cleanly: {before_cnt} -> {len(all_sections)} chapters "
+                    f"(0 paragraphs lost, +¥{cons_usage.cost_cny:.4f})."
+                )
+            else:
+                log("[edit] Outline consolidation plan invalid or unchanged; keeping original sections.")
+        except Exception as exc:
+            log(f"[edit] Outline consolidation skipped ({exc}); keeping original sections.")
 
     # Global synthesis pass for clean, complete, non-truncated description & deduplicated tags
     final_description = _trim_to_sentence(descriptions[0]) if descriptions else f"围绕《{meta.title}》整理的精读笔记。"

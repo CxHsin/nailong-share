@@ -587,3 +587,50 @@ def test_lossless_chunking_and_anti_compression_guard(tmp_path: Path):
     assert rep.min_section_retention_pct < 20.0
     cov_check = next(c for c in rep.checks if "时间轴覆盖率" in c.name)
     assert cov_check.passed is False
+
+
+def test_outline_consolidation_lossless_and_guards():
+    from app.models import FigureRequest
+    from app.pipeline.s3_edit import _target_max_sections, apply_outline_consolidation
+
+    assert _target_max_sections(600) == 5
+    assert 5 <= _target_max_sections(1200) <= 6
+    assert _target_max_sections(5640) == 12
+
+    sections = [
+        DraftSection(
+            section_id=f"sec_{i:02d}",
+            heading=f"小节 {i}",
+            start_sec=(i - 1) * 240.0,
+            end_sec=i * 240.0,
+            time_range=f"{format_timestamp((i - 1) * 240.0)}--{format_timestamp(i * 240.0)}",
+            paragraphs=[f"第 {i} 节完整正文段落。"],
+            editor_notes=[f"注 {i}"] if i % 2 == 0 else [],
+            figure_requests=[
+                FigureRequest(slot_id=f"fig_{i:02d}", start_sec=(i - 1) * 240.0 + 10, end_sec=(i - 1) * 240.0 + 30, reason="图", caption_draft="图注")
+            ] if i in (2, 5) else [],
+        )
+        for i in range(1, 7)
+    ]
+
+    # Valid contiguous consolidation preserves 100% of paragraphs, notes, and figure slots
+    plan = [
+        {"heading": "大章一：背景与起点", "section_ids": ["sec_01", "sec_02", "sec_03"]},
+        {"heading": "大章二：闭环与落地", "section_ids": ["sec_04", "sec_05", "sec_06"]},
+    ]
+    merged = apply_outline_consolidation(sections, plan)
+    assert merged is not None
+    assert len(merged) == 2
+    assert merged[0].section_id == "sec_01"
+    assert merged[0].start_sec == 0.0 and merged[0].end_sec == 720.0
+    assert merged[1].start_sec == 720.0 and merged[1].end_sec == 1440.0
+    assert sum(len(s.paragraphs) for s in merged) == 6
+    assert sum(len(s.editor_notes) for s in merged) == 3
+    assert [f.slot_id for s in merged for f in s.figure_requests] == ["fig_02", "fig_05"]
+
+    # Invalid plan (missing sec_06) MUST be rejected with zero data loss
+    assert apply_outline_consolidation(sections, [{"heading": "缺一节", "section_ids": ["sec_01", "sec_02", "sec_03", "sec_04", "sec_05"]}]) is None
+    # Invalid plan (out of order) MUST be rejected
+    assert apply_outline_consolidation(sections, [
+        {"heading": "乱序", "section_ids": ["sec_02", "sec_01", "sec_03", "sec_04", "sec_05", "sec_06"]}
+    ]) is None
