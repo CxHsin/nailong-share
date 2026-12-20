@@ -45,7 +45,7 @@ class YouTubeAdapter(YtDlpAdapterBase):
         cmd = super()._base_cmd(cookies_from_browser, cookie_header)
         # Solve YouTube EJS / n-signature challenges reliably using local Node.js runtime
         if shutil.which("node"):
-            cmd.extend(["--js-runtimes", "node"])
+            cmd.extend(["--js-runtimes", "node", "--remote-components", "ejs:github"])
         return cmd
 
     def _select_subtitle_candidates(self, meta: MediaMetadata) -> list[tuple[str, bool]]:
@@ -183,10 +183,10 @@ class YouTubeAdapter(YtDlpAdapterBase):
             return existing
 
         if log:
-            log("[youtube] Downloading video stream (up to 720p MP4 for fast crisp frame extraction)...")
+            log("[youtube] Downloading video stream (up to 720p H.264 MP4 for fast crisp frame extraction)...")
         cmd = self._base_cmd(cookies_from_browser, cookie_header) + [
             "-f",
-            "bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]/bestvideo[height<=1080][ext=mp4]/best[height<=1080]/best",
+            "bestvideo[height<=720][fps<=30][vcodec^=avc1][ext=mp4]/bestvideo[height<=720][vcodec^=avc1][ext=mp4]/bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]/best[height<=720]/best",
             "--remux-video",
             "mp4",
             "-o",
