@@ -8,7 +8,8 @@
     "build": "node scripts/build-mcp-index.mjs && astro build && pagefind --site dist",
     "preview": "astro preview --host 127.0.0.1",
     "import": "python scripts/import_note.py",
-    "check": "node scripts/build-mcp-index.mjs && astro check && tsc --noEmit"
+    "check": "node scripts/build-mcp-index.mjs && astro check && tsc --noEmit",
+    "eval:search": "node scripts/eval-search.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

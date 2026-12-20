@@ -1,0 +1,236 @@
+[
+  {
+    "id": "E01",
+    "category": "exact",
+    "query": "Chain of Recall",
+    "expected_slugs": ["deepseek-super-agent-transcript"],
+    "expected_sections": [8],
+    "notes": "DeepSeek Super Agent 中的精确术语"
+  },
+  {
+    "id": "E02",
+    "category": "exact",
+    "query": "SymPy 真实 Bug",
+    "expected_slugs": ["deepseek-super-agent-transcript"],
+    "expected_sections": [10],
+    "notes": "英文+中文精确短语"
+  },
+  {
+    "id": "E03",
+    "category": "exact",
+    "query": "米其林厨房 Dune",
+    "expected_slugs": ["high-trust-software"],
+    "expected_sections": [3],
+    "notes": "文章核心比喻与工具名"
+  },
+  {
+    "id": "E04",
+    "category": "exact",
+    "query": "绿色CI 坏测试",
+    "expected_slugs": ["software-fundamentals-ai"],
+    "expected_sections": [3],
+    "notes": "精准技术概念"
+  },
+  {
+    "id": "E05",
+    "category": "exact",
+    "query": "K 型分化 技能错配",
+    "expected_slugs": ["computer-employment-k-shape"],
+    "expected_sections": [3, 4],
+    "notes": "就业分化核心关键词"
+  },
+  {
+    "id": "E06",
+    "category": "exact",
+    "query": "Harness 上下文工程",
+    "expected_slugs": ["always-on-agents"],
+    "expected_sections": [4, 5],
+    "notes": "常驻智能体核心架构词"
+  },
+  {
+    "id": "E07",
+    "category": "exact",
+    "query": "Grok Bot 事件触发 成本",
+    "expected_slugs": ["grok-bot-workflows"],
+    "expected_sections": [1],
+    "notes": "多关键词精确查询"
+  },
+  {
+    "id": "E08",
+    "category": "exact",
+    "query": "产品思维 拆 抄 说 赌",
+    "expected_slugs": ["product-thinking-illustrated"],
+    "expected_sections": [1, 2, 3, 4, 5],
+    "notes": "单字核心概念混合查询"
+  },
+  {
+    "id": "E09",
+    "category": "exact",
+    "query": "形式方法 性质测试 状态图",
+    "expected_slugs": ["all-code-is-slop"],
+    "expected_sections": [4],
+    "notes": "高可靠验证术语"
+  },
+  {
+    "id": "E10",
+    "category": "exact",
+    "query": "分片上传 分布式锁 埋钩子",
+    "expected_slugs": ["fast-internship-roadmap"],
+    "expected_sections": [17],
+    "notes": "面试话术精确词"
+  },
+  {
+    "id": "S01",
+    "category": "semantic",
+    "query": "秋招一个offer都没拿到春招之前应该怎么准备",
+    "expected_slugs": ["autumn-0offer-spring-prep"],
+    "notes": "口语化无空格中文长问句"
+  },
+  {
+    "id": "S02",
+    "category": "semantic",
+    "query": "把重复步骤放进工具用内外循环串起工作减少人工交接",
+    "expected_slugs": ["ai-software-factory-delivery"],
+    "expected_sections": [2, 3],
+    "notes": "简体问句匹配繁体中文原文（重複/內外迴圈/轉交）"
+  },
+  {
+    "id": "S03",
+    "category": "semantic",
+    "query": "面试自我介绍为什么不能讲太长讲满三分钟反而容易挂",
+    "expected_slugs": ["campus-interview-self-introduction"],
+    "expected_sections": [1],
+    "notes": "自然语言因果问句"
+  },
+  {
+    "id": "S04",
+    "category": "semantic",
+    "query": "怎么把实习经历讲出业务价值让面试官先听懂背景和收益",
+    "expected_slugs": ["campus-interview-truth"],
+    "expected_sections": [2, 6],
+    "notes": "自然语言方法论问句"
+  },
+  {
+    "id": "S05",
+    "category": "semantic",
+    "query": "主控协调者和执行干活的子模型之间怎么隔离权限避免乱改文件",
+    "expected_slugs": ["deepseek-super-agent-transcript"],
+    "expected_sections": [4, 7],
+    "notes": "高难度语义改写（Lead/Worker -> 主控协调者/子模型）"
+  },
+  {
+    "id": "S06",
+    "category": "semantic",
+    "query": "AI生成代码变得特别便宜之后为什么反而要更重视代码质量",
+    "expected_slugs": ["pi-agent-code-quality", "all-code-is-slop"],
+    "expected_sections": [2],
+    "notes": "跨文章高度相关语义问句"
+  },
+  {
+    "id": "S07",
+    "category": "semantic",
+    "query": "自动化流水线全亮绿灯上线之后依然出线上故障是什么原因",
+    "expected_slugs": ["software-fundamentals-ai", "pi-agent-code-quality"],
+    "expected_sections": [3, 4],
+    "notes": "低字面重合语义改写（绿色CI坏测试）"
+  },
+  {
+    "id": "S08",
+    "category": "semantic",
+    "query": "短期突击找后端实习怎么安排八股文算法和项目的优先级",
+    "expected_slugs": ["fast-internship-practice", "fast-internship-roadmap"],
+    "expected_sections": [3, 4, 5, 6],
+    "notes": "综合复习规划语义问句"
+  },
+  {
+    "id": "S09",
+    "category": "semantic",
+    "query": "想入门产品经理需要具备哪些基础能力和商业判断力",
+    "expected_slugs": ["product-manager-work"],
+    "expected_sections": [2, 4, 6],
+    "notes": "产品经理入门语义问句"
+  },
+  {
+    "id": "S10",
+    "category": "semantic",
+    "query": "怎样让大模型助手不用人盯着就能靠事件唤醒自己长期在后台干活",
+    "expected_slugs": ["always-on-agents", "grok-bot-workflows"],
+    "expected_sections": [1, 3, 5],
+    "notes": "口语化无关键词问句（常驻主动型智能体）"
+  },
+  {
+    "id": "S11",
+    "category": "semantic",
+    "query": "简历和岗位要求不匹配投出去没人约面试怎么办",
+    "expected_slugs": ["autumn-0offer-spring-prep"],
+    "expected_sections": [2, 3, 4],
+    "notes": "口语化求职痛点（对应红烧肉与蚝油生菜比喻）"
+  },
+  {
+    "id": "S12",
+    "category": "semantic",
+    "query": "面试的时候如何用自己的项目介绍去主动牵引面试官提问节奏",
+    "expected_slugs": ["fast-internship-roadmap"],
+    "expected_sections": [7, 16],
+    "notes": "面试控场策略语义问句"
+  },
+  {
+    "id": "S13",
+    "category": "semantic",
+    "query": "初级程序员岗位变少但顶尖人才更吃香这种两极现象背后有什么机制",
+    "expected_slugs": ["computer-employment-k-shape"],
+    "expected_sections": [3, 4],
+    "notes": "零字面重合语义问句（K型分化/技能错配）"
+  },
+  {
+    "id": "S14",
+    "category": "semantic",
+    "query": "为什么高产出团队不能盲目相信自动合并而要服从验证能力",
+    "expected_slugs": ["ai-software-factory-delivery", "high-trust-software", "all-code-is-slop"],
+    "expected_sections": [4],
+    "notes": "简繁跨写+语义理解"
+  },
+  {
+    "id": "S15",
+    "category": "semantic",
+    "query": "怎样把老员工脑子里的隐性规范固化进仓库环境让新人和机器默认走对路",
+    "expected_slugs": ["high-trust-software", "software-fundamentals-ai", "all-code-is-slop"],
+    "expected_sections": [2, 3],
+    "notes": "高难度语义改写（米其林厨房/Dune默认正确路径）"
+  },
+  {
+    "id": "N01",
+    "category": "negative",
+    "query": "红黑树左旋右旋的C++源码实现细节",
+    "expected_slugs": [],
+    "notes": "库外负样本：数据结构源码"
+  },
+  {
+    "id": "N02",
+    "category": "negative",
+    "query": "Kubernetes Pod 节点亲和性与污点容忍配置",
+    "expected_slugs": [],
+    "notes": "库外负样本：K8s 运维"
+  },
+  {
+    "id": "N03",
+    "category": "negative",
+    "query": "新能源汽车固态电解质电池量产工艺路线",
+    "expected_slugs": [],
+    "notes": "库外负样本：制造业材料"
+  },
+  {
+    "id": "N04",
+    "category": "negative",
+    "query": "正宗重庆牛油火锅底料炒制火候与香料配比",
+    "expected_slugs": [],
+    "notes": "库外负样本：美食菜谱"
+  },
+  {
+    "id": "N05",
+    "category": "negative",
+    "query": "PostgreSQL MVCC 多版本并发控制与 Vacuum 源码原理",
+    "expected_slugs": [],
+    "notes": "库外负样本：数据库内核"
+  }
+]

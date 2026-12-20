@@ -7,3 +7,6 @@ __pycache__/
 .wrangler/
 artifacts/
 api/_generated/
+.env
+.env.local
+.env.*.local

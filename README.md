@@ -2,21 +2,20 @@
 
 **留下值得重读的内容。**
 
-Nailong Share 是一个公开阅读网站，汇集值得学习的文章与视频整理笔记，不限定主题。我们把值得保存的内容整理成便于阅读、检索和回顾的正文，让你找到好内容，也能读懂、留存和再次翻阅。
+Nailong Share 既是公开的高保真图文精读阅读站（[nailong-share.vercel.app](https://nailong-share.vercel.app)），也是一套**零数据库、开箱即用的一人一站开源模板**：把值得反复学习的视频与长文整理为保留推导与同步画面的网页正文 + 书本级 PDF，同时通过**混合检索 Remote MCP** 暴露给任意 AI 客户端直接检索与引用。
 
-你可以在这里：
+相比常见的“2 分钟视频速览总结工具”，Nailong Share 聚焦在**高保真精读出版**与**人机双端知识基础设施**：
 
-- **在线阅读全文**：从首页进入阅读页，查看章节、配图、代码和公式。
-- **搜索与回顾**：全文搜索正文，通过章节目录跳转，或浏览最近整理的笔记。
-- **保存 PDF**：在阅读页文末下载 PDF，方便离线阅读。
-- **发现主题**：按现有文章标签筛选内容，关注状态保存在当前浏览器中。
-- **Agent / MCP 接入**：支持通过 Remote MCP（`https://nailong-share.vercel.app/api/mcp`）或 `/llms.txt` 直接检索和按章节读取全部笔记。
+- **在线阅读全文**：保留原讲者顺序、例子、公式、代码与同步配图，支持深浅主题与章节目录跳转。
+- **保存 PDF**：阅读页文末一键下载 LaTeX 精排 PDF，适合离线精读与收藏。
+- **混合检索 Remote MCP**：支持通过 Streamable HTTP Remote MCP（`https://nailong-share.vercel.app/api/mcp`）或 `/llms.txt`，用自然语言中文/英文直接检索和按章节读取全部笔记。
+- **一人一站、零运维成本**：纯静态 Astro + Pagefind + 构建期 Int8 量化向量缓存，无需外接向量数据库，Fork 后 1 分钟即可免费部署属于你自己的精读站与专属 Remote MCP。
 
-阅读无需登录。欢迎把你认为值得重读的内容[推荐给我们](https://github.com/CxHsin/nailong-share/issues/new)，也欢迎参与整理和改进。
+阅读无需登录。欢迎把你认为值得重读的内容[推荐给我们](https://github.com/CxHsin/nailong-share/issues/new)，也欢迎 Fork 搭建自己的知识站。
 
-## Agent / MCP 接入
+## Agent / MCP 接入与混合检索
 
-在支持 Streamable HTTP Remote MCP 的客户端中添加：
+在支持 Streamable HTTP Remote MCP 的客户端（Codex、Antigravity、Cursor、Claude 等）中添加：
 
 ```json
 {
@@ -28,7 +27,34 @@ Nailong Share 是一个公开阅读网站，汇集值得学习的文章与视频
 }
 ```
 
-可用工具：`list_notes`、`list_tags`、`search_notes`、`get_note_outline`、`get_note_content`。构建时会自动根据 `src/content/notes/*.md` 重建索引，无需额外数据库或手动同步。
+可用工具：`list_notes`、`list_tags`、`search_notes`、`get_note_outline`、`get_note_content`。访问 `GET /api/mcp` 可查看站点索引规模与混合检索健康状态（`search_capabilities`）。
+
+### 零数据库混合检索架构
+
+- **中文/英文字段加权 BM25**：支持中文 bigram + 英文技术词切分、简繁归一化、IDF 覆盖率防误触护栏；未配置 Embedding Key 或接口超时时自动无感降级为 BM25。
+- **构建期增量向量 + Int8 标量量化**：`scripts/build-mcp-index.mjs` 按章节内容 SHA-256 增量调用 OpenAI 兼容 Embedding 接口（默认阿里云百炼 `text-embedding-v4`，512 维，单批 10 条），将向量压缩约 8 倍缓存到 `data/embedding-cache.json`（151 章节仅约 109 KB），二次构建零 API 消耗。
+- **RRF 融合与运行时护栏**：`search_notes` 并行融合 BM25 与向量余弦相似度（`k = 60`），内置 Query 内存 LRU 缓存、3 秒超时降级与 `score_breakdown` 透明打分明细。
+
+### 检索质量评测（30 题真实基准）
+
+使用 `npm run eval:search` 在当前 17 篇笔记（151 章节）上对 10 题精确术语、15 题中文口语/跨繁简语义问句、5 题库外负样本进行自动评测（完整报告见 [`eval/search-eval-report.md`](eval/search-eval-report.md)）：
+
+| 检索方案 | 总体 Recall@1 | 总体 Recall@3 | 总体 MRR@5 | 精确术语 Recall@3 | 语义问句 Recall@3 | 负样本低噪拦截 | 平均延迟 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **v1 旧版子串 AND** | 40.0% | 40.0% | 0.400 | 100.0% | 0.0% | 5/5 | 0.7 ms |
+| **v2 改进中文 BM25** | 84.0% | 88.0% | 0.860 | 100.0% | 80.0% | 4/5 | 3.8 ms |
+| **v3 BM25 + 向量 RRF (`text-embedding-v4`)** | **84.0%** | **100.0%** | **0.913** | **100.0%** | **100.0%** | **5/5** | 820.6 ms* |
+
+> *注：v3 延迟为 30 题全冷查询的远程 Embedding RTT 均值；线上热门查询命中内存 LRU 缓存后回落至 5 ms 内。
+
+## 一键搭建你自己的精读站（一人一站）
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FCxHsin%2Fnailong-share)
+
+1. 点击上方按钮或 Fork 本仓库到你自己的 GitHub 账号。
+2. 替换或清空 `src/content/notes/` 与 `public/media/`，按下方格式放入你自己的笔记与 PDF。
+3. **（可选）开启语义混合检索**：参考 [`.env.example`](.env.example)，在本地 `.env.local` 与 Vercel 项目的 Environment Variables 中配置 `DASHSCOPE_API_KEY`（或任意 OpenAI 兼容的 `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL`）。不配置也能免费运行完整的中文 BM25 检索。
+4. 推送到 GitHub 后 Vercel 自动完成构建，即刻拥有你的个人精读站与专属 `https://<your-site>/api/mcp`。
 
 ## 推荐好文章或视频
 
@@ -143,6 +169,7 @@ npm run preview
 npm ci
 npm run check
 npm run build
+npm run eval:search
 npm run preview
 ```
 

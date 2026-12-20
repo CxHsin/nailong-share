@@ -2,11 +2,16 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
 import {
+  EMBEDDING_META,
   GENERATED_AT,
   NOTES_INDEX,
   type IndexedNote,
   type IndexedSection,
 } from './_generated/notes-index.js';
+import {
+  resolveEmbeddingConfig,
+  searchNotesHybrid,
+} from './_lib/hybrid-search.js';
 
 const DEFAULT_SITE_URL = 'https://nailong-share.vercel.app';
 
@@ -55,132 +60,9 @@ function toNoteSummary(note: IndexedNote, baseUrl: string) {
   };
 }
 
-function buildSnippet(text: string, terms: string[], maxLen = 240): string {
-  const compact = text.replace(/\s+/g, ' ').trim();
-  if (!compact) return '';
-  const lower = compact.toLowerCase();
-
-  let matchIdx = -1;
-  for (const term of terms) {
-    const idx = lower.indexOf(term);
-    if (idx !== -1 && (matchIdx === -1 || idx < matchIdx)) {
-      matchIdx = idx;
-    }
-  }
-
-  if (matchIdx === -1) {
-    return compact.length <= maxLen ? compact : `${compact.slice(0, maxLen)}…`;
-  }
-
-  const start = Math.max(0, matchIdx - Math.floor(maxLen / 3));
-  const end = Math.min(compact.length, start + maxLen);
-  return `${start > 0 ? '…' : ''}${compact.slice(start, end)}${end < compact.length ? '…' : ''}`;
-}
-
-function searchIndexedNotes(
-  baseUrl: string,
-  options: { query: string; tag?: string; limit?: number },
-) {
-  const rawQuery = options.query.trim();
-  const limit = Math.min(Math.max(options.limit ?? 10, 1), 30);
-  if (!rawQuery) return [];
-
-  const terms = rawQuery
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 6);
-
-  const tagFilter = options.tag?.trim().toLowerCase();
-
-  interface ScoredHit {
-    score: number;
-    date: string;
-    note_slug: string;
-    note_title: string;
-    tags: string[];
-    section_index: number;
-    heading: string;
-    timestamp_range: string;
-    snippet: string;
-    source_url: string;
-    page_url: string;
-    pdf_url: string;
-  }
-
-  const hits: ScoredHit[] = [];
-
-  for (const note of NOTES_INDEX) {
-    if (tagFilter && !note.tags.some((t) => t.toLowerCase() === tagFilter)) {
-      continue;
-    }
-
-    const titleLower = note.title.toLowerCase();
-    const descLower = note.description.toLowerCase();
-    const tagsLower = note.tags.join(' ').toLowerCase();
-
-    for (const sec of note.sections) {
-      const headingLower = sec.heading.toLowerCase();
-      const contentLower = sec.content.toLowerCase();
-
-      let matchedAll = true;
-      let score = 0;
-
-      for (const term of terms) {
-        const inTitle = titleLower.includes(term);
-        const inTags = tagsLower.includes(term);
-        const inHeading = headingLower.includes(term);
-        const inDesc = descLower.includes(term);
-        const inContent = contentLower.includes(term);
-
-        if (!inTitle && !inTags && !inHeading && !inDesc && !inContent) {
-          matchedAll = false;
-          break;
-        }
-
-        if (inTitle) score += 8;
-        if (inTags) score += 5;
-        if (inHeading) score += 6;
-        if (inDesc) score += 3;
-        if (inContent) {
-          let count = 0;
-          let pos = 0;
-          while (count < 10) {
-            const idx = contentLower.indexOf(term, pos);
-            if (idx === -1) break;
-            count += 1;
-            pos = idx + term.length;
-          }
-          score += Math.min(count, 10);
-        }
-      }
-
-      if (matchedAll) {
-        hits.push({
-          score,
-          date: note.date,
-          note_slug: note.slug,
-          note_title: note.title,
-          tags: note.tags,
-          section_index: sec.section_index,
-          heading: sec.heading,
-          timestamp_range: sec.timestamp_range,
-          snippet: buildSnippet(sec.content, terms),
-          source_url: note.source,
-          page_url: resolveUrl(baseUrl, note.page_path),
-          pdf_url: resolveUrl(baseUrl, note.pdf),
-        });
-      }
-    }
-  }
-
-  hits.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    if (a.date !== b.date) return b.date.localeCompare(a.date);
-    return a.section_index - b.section_index;
-  });
-
-  return hits.slice(0, limit).map(({ score: _score, date: _date, ...rest }) => rest);
+function stripSectionVector(sec: IndexedSection) {
+  const { vec: _vec, ...publicSection } = sec;
+  return publicSection;
 }
 
 function jsonText(data: unknown) {
@@ -197,7 +79,7 @@ function jsonText(data: unknown) {
 export function createNailongMcpServer(baseUrl: string): McpServer {
   const server = new McpServer({
     name: 'nailong-share-mcp',
-    version: '1.0.0',
+    version: '1.1.0',
   });
 
   server.registerTool(
@@ -249,16 +131,26 @@ export function createNailongMcpServer(baseUrl: string): McpServer {
     'search_notes',
     {
       description:
-        'Search across note titles, descriptions, tags, section headings, and Markdown body text (Chinese and English supported). Returns ranked matching sections with snippets and section_index.',
+        'Hybrid search (Chinese/English BM25 + semantic vector RRF with automatic BM25 fallback) across note titles, descriptions, tags, section headings, and Markdown body text. Supports natural Chinese/English questions as well as exact keywords. Returns ranked matching sections with snippets, section_index, and score_breakdown.',
       inputSchema: {
-        query: z.string().min(1).describe('Search keywords (space-separated terms are AND-matched).'),
+        query: z.string().min(1).describe('Natural language question or keywords (Chinese & English supported).'),
         tag: z.string().optional().describe('Optional exact tag filter.'),
         limit: z.number().int().min(1).max(30).optional().describe('Maximum hits to return (default 10).'),
+        mode: z
+          .enum(['auto', 'hybrid', 'bm25'])
+          .optional()
+          .describe('Retrieval mode: auto (default, hybrid RRF when vectors+key are available else BM25), hybrid, or bm25.'),
       },
     },
-    async ({ query, tag, limit }) => {
-      const hits = searchIndexedNotes(baseUrl, { query, tag, limit });
-      return jsonText({ query, total_hits: hits.length, hits });
+    async ({ query, tag, limit, mode }) => {
+      const result = await searchNotesHybrid(NOTES_INDEX, baseUrl, {
+        query,
+        tag,
+        limit,
+        mode,
+        embeddingMeta: EMBEDDING_META,
+      });
+      return jsonText({ query, ...result });
     },
   );
 
@@ -343,20 +235,21 @@ export function createNailongMcpServer(baseUrl: string): McpServer {
 
       let remaining = maxChars;
       let truncated = false;
-      const bounded: IndexedSection[] = [];
+      const bounded = [];
 
       for (const sec of selected) {
         if (remaining <= 0) {
           truncated = true;
           break;
         }
-        if (sec.content.length <= remaining) {
-          bounded.push(sec);
-          remaining -= sec.content.length;
+        const cleanSec = stripSectionVector(sec);
+        if (cleanSec.content.length <= remaining) {
+          bounded.push(cleanSec);
+          remaining -= cleanSec.content.length;
         } else {
           bounded.push({
-            ...sec,
-            content: `${sec.content.slice(0, remaining)}\n\n[...truncated; call get_note_content with a specific section_index to read full sections...]`,
+            ...cleanSec,
+            content: `${cleanSec.content.slice(0, remaining)}\n\n[...truncated; call get_note_content with a specific section_index to read full sections...]`,
           });
           truncated = true;
           remaining = 0;
@@ -413,15 +306,30 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const baseUrl = getBaseUrl(request);
+  const embConfig = resolveEmbeddingConfig();
+  const hybridReady =
+    EMBEDDING_META.indexed_sections > 0 &&
+    Boolean(embConfig.apiKey) &&
+    (!EMBEDDING_META.model || EMBEDDING_META.model === embConfig.model);
+
   return withCors(
     Response.json({
       name: 'nailong-share-mcp',
+      version: '1.1.0',
       status: 'ok',
       transport: 'streamable-http',
       mcp_endpoint: `${baseUrl}/api/mcp`,
       llms_txt: `${baseUrl}/llms.txt`,
       notes_count: NOTES_INDEX.length,
       generated_at: GENERATED_AT,
+      search_capabilities: {
+        bm25_ready: true,
+        hybrid_ready: hybridReady,
+        embedding_model: EMBEDDING_META.model,
+        embedding_dimensions: EMBEDDING_META.dimensions,
+        indexed_vectors: EMBEDDING_META.indexed_sections,
+        total_sections: EMBEDDING_META.total_sections,
+      },
       tools: [
         'list_notes',
         'list_tags',

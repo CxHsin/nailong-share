@@ -1,13 +1,46 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  fetchEmbeddingsBatch,
+  quantizeVector,
+  resolveEmbeddingConfig,
+} from '../api/_lib/hybrid-search.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEBSITE_ROOT = path.resolve(__dirname, '..');
 const NOTES_DIR = path.join(WEBSITE_ROOT, 'src', 'content', 'notes');
+const DATA_DIR = path.join(WEBSITE_ROOT, 'data');
+const EMBEDDING_CACHE_FILE = path.join(DATA_DIR, 'embedding-cache.json');
 const GENERATED_DIR = path.join(WEBSITE_ROOT, 'api', '_generated');
 const GENERATED_JS_FILE = path.join(GENERATED_DIR, 'notes-index.js');
 const GENERATED_DTS_FILE = path.join(GENERATED_DIR, 'notes-index.d.ts');
+
+function loadEnvFiles() {
+  for (const filename of ['.env', '.env.local']) {
+    const filePath = path.join(WEBSITE_ROOT, filename);
+    if (!fs.existsSync(filePath)) continue;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq === -1) continue;
+      const key = line.slice(0, eq).trim();
+      let val = line.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (key && !process.env[key]) {
+        process.env[key] = val;
+      }
+    }
+  }
+}
 
 function parseFrontmatter(raw) {
   const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
@@ -122,7 +155,141 @@ function splitSections(body) {
   }));
 }
 
-function main() {
+function buildEmbeddingInput(note, sec) {
+  const parts = [
+    `标题：${note.title}`,
+    note.tags.length > 0 ? `标签：${note.tags.join('、')}` : '',
+    `章节：${sec.heading}`,
+    `正文：${sec.content}`,
+  ].filter(Boolean);
+  // Keep well within text-embedding-v4's 8192-token limit
+  return parts.join('\n').slice(0, 5500);
+}
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 24);
+}
+
+function loadEmbeddingCache() {
+  if (!fs.existsSync(EMBEDDING_CACHE_FILE)) {
+    return { version: 1, model: null, dimensions: 0, entries: {} };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(EMBEDDING_CACHE_FILE, 'utf8'));
+    if (parsed && typeof parsed === 'object' && parsed.entries) {
+      return parsed;
+    }
+  } catch (err) {
+    console.warn(`[mcp-index] Failed to parse embedding cache, starting fresh: ${err.message}`);
+  }
+  return { version: 1, model: null, dimensions: 0, entries: {} };
+}
+
+function saveEmbeddingCache(cache) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(EMBEDDING_CACHE_FILE, JSON.stringify(cache), 'utf8');
+}
+
+async function attachSectionEmbeddings(notes) {
+  const config = resolveEmbeddingConfig(process.env);
+  const skipEmbeddings = process.env.SKIP_EMBEDDINGS === '1';
+  const cache = loadEmbeddingCache();
+
+  // If cache was built with a different model/dimensions and we have an API key, reset cache
+  const cacheMatchesConfig =
+    cache.model === config.model && cache.dimensions === config.dimensions;
+
+  const activeEntries =
+    cacheMatchesConfig || !config.apiKey ? { ...cache.entries } : {};
+  const activeModel = cacheMatchesConfig ? cache.model : config.apiKey ? config.model : cache.model;
+  const activeDims = cacheMatchesConfig
+    ? cache.dimensions
+    : config.apiKey
+      ? config.dimensions
+      : cache.dimensions;
+
+  const missingItems = [];
+  const sectionJobs = [];
+
+  for (const note of notes) {
+    for (const sec of note.sections) {
+      const inputText = buildEmbeddingInput(note, sec);
+      const targetModel = activeModel || config.model;
+      const targetDims = activeDims || config.dimensions;
+      const hash = sha256(`${targetModel}:${targetDims}:${inputText}`);
+      sectionJobs.push({ note, sec, hash, inputText });
+      if (!activeEntries[hash]) {
+        missingItems.push({ hash, inputText });
+      }
+    }
+  }
+
+  let newlyComputed = 0;
+  if (missingItems.length > 0 && config.apiKey && !skipEmbeddings) {
+    console.log(
+      `[mcp-index] Computing embeddings for ${missingItems.length} new/changed sections via ${config.model} (${config.dimensions}d, batch=10)...`,
+    );
+    try {
+      const rawVectors = await fetchEmbeddingsBatch(
+        missingItems.map((m) => m.inputText),
+        config,
+        { batchSize: 10, timeoutMs: 20000 },
+      );
+      for (let i = 0; i < missingItems.length; i += 1) {
+        activeEntries[missingItems[i].hash] = quantizeVector(rawVectors[i]);
+        newlyComputed += 1;
+      }
+      // Prune orphaned hashes no longer referenced by current notes
+      const validHashes = new Set(sectionJobs.map((j) => j.hash));
+      const prunedEntries = {};
+      for (const hash of validHashes) {
+        if (activeEntries[hash]) prunedEntries[hash] = activeEntries[hash];
+      }
+      saveEmbeddingCache({
+        version: 1,
+        model: config.model,
+        dimensions: config.dimensions,
+        updated_at: new Date().toISOString(),
+        entries: prunedEntries,
+      });
+      console.log(
+        `[mcp-index] Saved ${Object.keys(prunedEntries).length} quantized section embeddings -> data/embedding-cache.json`,
+      );
+    } catch (err) {
+      if (process.env.REQUIRE_EMBEDDINGS === '1') {
+        throw err;
+      }
+      console.warn(
+        `[mcp-index] Embedding API call failed (${err.message}); falling back to cached vectors / BM25.`,
+      );
+    }
+  } else if (missingItems.length > 0 && !config.apiKey) {
+    console.log(
+      `[mcp-index] No DASHSCOPE_API_KEY / EMBEDDING_API_KEY set; ${missingItems.length} sections without cached vectors (BM25 remains fully active).`,
+    );
+  }
+
+  let indexedCount = 0;
+  for (const job of sectionJobs) {
+    const vec = activeEntries[job.hash];
+    if (vec) {
+      job.sec.vec = vec;
+      indexedCount += 1;
+    }
+  }
+
+  return {
+    model: indexedCount > 0 ? activeModel || config.model : null,
+    dimensions: indexedCount > 0 ? activeDims || config.dimensions : 0,
+    indexed_sections: indexedCount,
+    total_sections: sectionJobs.length,
+    newly_computed: newlyComputed,
+  };
+}
+
+async function main() {
+  loadEnvFiles();
+
   const files = fs
     .readdirSync(NOTES_DIR)
     .filter((f) => f.endsWith('.md'))
@@ -162,13 +329,29 @@ function main() {
     return a.slug.localeCompare(b.slug);
   });
 
+  const embeddingMeta = await attachSectionEmbeddings(notes);
+
   fs.mkdirSync(GENERATED_DIR, { recursive: true });
   const generatedAt = new Date().toISOString();
+  const publicEmbeddingMeta = {
+    model: embeddingMeta.model,
+    dimensions: embeddingMeta.dimensions,
+    indexed_sections: embeddingMeta.indexed_sections,
+    total_sections: embeddingMeta.total_sections,
+  };
+
   const jsSource = `// Auto-generated by scripts/build-mcp-index.mjs — do not edit manually.
 export const GENERATED_AT = ${JSON.stringify(generatedAt)};
+export const EMBEDDING_META = ${JSON.stringify(publicEmbeddingMeta)};
 export const NOTES_INDEX = ${JSON.stringify(notes)};
 `;
+
   const dtsSource = `// Auto-generated by scripts/build-mcp-index.mjs — do not edit manually.
+export interface QuantizedVector {
+  s: number;
+  b64: string;
+}
+
 export interface IndexedSection {
   section_index: number;
   heading: string;
@@ -176,6 +359,7 @@ export interface IndexedSection {
   timestamp_range: string;
   content: string;
   char_count: number;
+  vec?: QuantizedVector;
 }
 
 export interface IndexedNote {
@@ -195,21 +379,32 @@ export interface IndexedNote {
   sections: IndexedSection[];
 }
 
+export interface EmbeddingMeta {
+  model: string | null;
+  dimensions: number;
+  indexed_sections: number;
+  total_sections: number;
+}
+
 export declare const GENERATED_AT: string;
+export declare const EMBEDDING_META: EmbeddingMeta;
 export declare const NOTES_INDEX: IndexedNote[];
 `;
 
-  // Remove legacy .ts file if present
   const legacyTs = path.join(GENERATED_DIR, 'notes-index.ts');
   if (fs.existsSync(legacyTs)) fs.unlinkSync(legacyTs);
 
   fs.writeFileSync(GENERATED_JS_FILE, jsSource, 'utf8');
   fs.writeFileSync(GENERATED_DTS_FILE, dtsSource, 'utf8');
+
   const totalSections = notes.reduce((sum, n) => sum + n.section_count, 0);
   const totalChars = notes.reduce((sum, n) => sum + n.char_count, 0);
   console.log(
-    `[mcp-index] Generated ${notes.length} notes (${totalSections} sections, ${totalChars.toLocaleString()} chars) -> api/_generated/notes-index.js`,
+    `[mcp-index] Generated ${notes.length} notes (${totalSections} sections, ${totalChars.toLocaleString()} chars, vectors: ${embeddingMeta.indexed_sections}/${totalSections}${embeddingMeta.model ? ` via ${embeddingMeta.model}@${embeddingMeta.dimensions}d` : ''}) -> api/_generated/notes-index.js`,
   );
 }
 
-main();
+main().catch((err) => {
+  console.error('[mcp-index] Build failed:', err);
+  process.exit(1);
+});
