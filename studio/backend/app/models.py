@@ -83,9 +83,11 @@ class DraftSection(BaseModel):
 class DraftArtifact(BaseModel):
     title: str
     description: str
+    mode: str = "illustrated_transcript"
     suggested_tags: list[str] = Field(default_factory=list)
     sections: list[DraftSection] = Field(default_factory=list)
     language_drift_repaired_chunks: int = 0
+    over_compressed_repaired_chunks: int = 0
 
 
 class FrameCandidate(BaseModel):
@@ -126,6 +128,8 @@ class VerifyReport(BaseModel):
     chinese_ratio_pct: float = 0.0
     drifted_sections: int = 0
     language_drift_repaired_chunks: int = 0
+    over_compressed_repaired_chunks: int = 0
+    min_section_retention_pct: float = 100.0
     total_figures_requested: int = 0
     total_candidates_extracted: int = 0
     vlm_rejected_candidates: int = 0

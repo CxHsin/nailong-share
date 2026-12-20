@@ -380,6 +380,7 @@ def test_language_drift_detection_and_verify_gate(tmp_path: Path):
     repaired_draft = DraftArtifact(
         title="Software Factory",
         description="关于高信任闭环与软件工厂的精读笔记。",
+        mode="illustrated_transcript",
         language_drift_repaired_chunks=1,
         sections=[
             DraftSection(
@@ -389,7 +390,8 @@ def test_language_drift_detection_and_verify_gate(tmp_path: Path):
                 end_sec=600.0,
                 time_range="00:00:00--00:10:00",
                 paragraphs=[
-                    "讲者明确反对把软件工厂当作黑盒产品，因为真正决定自动化成败的不是吞吐量，而是能否建立一个高信任闭环（high-trust loop）：让 Agent 不仅能写代码，还能通过测试、静态分析与运行时校验完成自我验证，只有当内环足够可靠时，外环的自动触发才不会把低质量产物放大。"
+                    "我其实一直对“软件工厂”这个词保持警惕，并不是因为自动化不好，而是因为它很容易让人误以为只要堆吞吐量就行。真正决定自动化成败的不是吞吐量，而是我们能不能先建立一个高信任闭环（high-trust loop）：让 Agent 不仅能写代码，还能通过单元测试、静态分析、类型检查与运行时校验完成自我验证。",
+                    "只有当这个内环足够可靠时，我们在外环加上 webhook 触发器或定时 routine 才不会把低质量产物成倍放大。就像做 T 恤的工厂，如果次品率很高，首要任务绝不是加快流水线速度，而是先把质量根基打牢，把人工逐条盯梢的成本逐步上移到确定性的自动化工具链里。"
                 ],
             )
         ],
@@ -483,3 +485,101 @@ def test_custom_publish_target_and_toolchain_api(tmp_path: Path):
     md_content = note_file.read_text(encoding="utf-8")
     assert '"../assets/custom-test/cover.jpg"' in md_content
     assert (custom_root / "assets" / "custom-test" / "note.pdf").is_file()
+
+
+def test_lossless_chunking_and_anti_compression_guard(tmp_path: Path):
+    from app.pipeline.s3_edit import _chunk_cues, is_chunk_over_compressed
+
+    # 1. Char-bounded chunking splits a dense 12-minute talk into focused lossless slices
+    cues = [
+        TranscriptCue(index=i + 1, start_sec=i * 30.0, end_sec=(i + 1) * 30.0, text="这是一段完整的技术原话讲解细节。" * 15)
+        for i in range(24)
+    ]
+    chunks = _chunk_cues(cues, max_cues_per_chunk=120, max_window_sec=240.0, max_chunk_chars=2400)
+    assert len(chunks) >= 3
+    for ch in chunks:
+        assert (ch[-1].end_sec - ch[0].start_sec) <= 270.0
+
+    # 2. Over-compressed English chunk (11.7% real bad case) triggers guard
+    en_chunk = [
+        TranscriptCue(index=1, start_sec=0.0, end_sec=240.0, text="We built a software factory loop with agents and verifiers. " * 40)
+    ]
+    compressed_out = {
+        "sections": [
+            {"paragraphs": ["本文总结了软件工厂的核心闭环和代理协作机制。"]}
+        ]
+    }
+    flagged, ratio, reason = is_chunk_over_compressed(en_chunk, compressed_out)
+    assert flagged is True
+    assert ratio < 0.24
+    assert "保留率" in reason
+
+    # 3. Third-person summary-voice leakage triggers guard even when length is moderate
+    zh_chunk = [
+        TranscriptCue(index=1, start_sec=0.0, end_sec=60.0, text="我今天想聊一下为什么我们需要把心智模式从写代码切到建系统，这背后有三个非常具体的工程挑战。")
+    ]
+    third_person_out = {
+        "sections": [
+            {
+                "paragraphs": [
+                    "讲者强调工程师必须主动切换心智模式，从写代码转向构建自动化系统。",
+                    "他指出这一新范式被称为元工程，并介绍了三个具体的工程挑战与实践路径。",
+                ]
+            }
+        ]
+    }
+    flagged_tp, _, reason_tp = is_chunk_over_compressed(zh_chunk, third_person_out)
+    assert flagged_tp is True
+    assert "第三人称" in reason_tp
+
+    # 4. Faithful first-person light-edited transcript passes cleanly
+    faithful_out = {
+        "sections": [
+            {
+                "paragraphs": [
+                    "我今天想聊一下，为什么我们需要把心智模式从“亲手写代码”切到“建系统”，这背后其实有三个非常具体的工程挑战。",
+                ]
+            }
+        ]
+    }
+    flagged_ok, _, _ = is_chunk_over_compressed(zh_chunk, faithful_out)
+    assert flagged_ok is False
+
+    # 5. Verify gate catches "detailed front half + compressed back half"
+    out_dir = tmp_path / "06_output"
+    (out_dir / "figures").mkdir(parents=True)
+    meta = MediaMetadata(platform="bilibili", source_id="BVx", url="https://b23.tv/x", title="测试保真")
+    tr = TranscriptArtifact(
+        source="人工 CC",
+        cues=[
+            TranscriptCue(index=1, start_sec=0.0, end_sec=120.0, text="前半段原话内容非常完整详实。" * 25),
+            TranscriptCue(index=2, start_sec=120.0, end_sec=240.0, text="后半段原话同样包含大量例子与推导。" * 25),
+        ],
+    )
+    half_compressed = DraftArtifact(
+        title="测试保真",
+        description="测试前后保真不一致拦截。",
+        mode="illustrated_transcript",
+        sections=[
+            DraftSection(
+                section_id="sec_01",
+                heading="前半段完整保留",
+                start_sec=0.0,
+                end_sec=120.0,
+                time_range="00:00:00--00:02:00",
+                paragraphs=["前半段原话内容非常完整详实。" * 22],
+            ),
+            DraftSection(
+                section_id="sec_02",
+                heading="后半段被偷懒压缩",
+                start_sec=120.0,
+                end_sec=240.0,
+                time_range="00:02:00--00:04:00",
+                paragraphs=["后半段简单总结了几句结论。"],
+            ),
+        ],
+    )
+    rep = _run_verify_checks(meta, tr, half_compressed, [], out_dir, pdf_path=None)
+    assert rep.min_section_retention_pct < 20.0
+    cov_check = next(c for c in rep.checks if "时间轴覆盖率" in c.name)
+    assert cov_check.passed is False

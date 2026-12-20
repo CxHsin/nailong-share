@@ -86,6 +86,7 @@ class OpenAICompatClient:
         user_content: str | list[dict[str, Any]],
         model: str | None = None,
         temperature: float = 0.2,
+        max_tokens: int | None = None,
         max_retries: int = 3,
     ) -> tuple[dict[str, Any], LLMCallUsage]:
         if not self.settings.api_key:
@@ -101,6 +102,8 @@ class OpenAICompatClient:
                 {"role": "user", "content": user_content},
             ],
         }
+        if max_tokens is not None and max_tokens > 0:
+            payload["max_tokens"] = max_tokens
         # Only request strict json_object on text-only calls (some VLM backends reject response_format)
         if isinstance(user_content, str):
             payload["response_format"] = {"type": "json_object"}

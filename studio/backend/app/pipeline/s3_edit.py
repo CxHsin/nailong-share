@@ -12,6 +12,7 @@ from ..llm.prompts import (
     GLOBAL_META_SYNTHESIS_PROMPT,
     STRUCTURED_NOTES_SYSTEM_PROMPT,
     TRANSCRIPT_EDIT_SYSTEM_PROMPT,
+    TRANSCRIPT_FIDELITY_EXPAND_PROMPT,
 )
 from ..models import (
     DraftArtifact,
@@ -149,26 +150,74 @@ def _trim_to_sentence(text: str, max_len: int = 130) -> str:
     return candidate.rstrip("（([【，,、；;：: ") + "。"
 
 
+_THIRD_PERSON_SUMMARY_RE = re.compile(
+    r"^(?:讲者|主讲人|作者|演讲者|主持人|他|她|该视频|本段)"
+    r"(?:指出|强调|提到|认为|介绍|回顾|总结|阐述|解释|展示|表示|进一步|将这|通过|围绕)"
+)
+
+
+def is_chunk_over_compressed(
+    chunk: list[TranscriptCue],
+    parsed: dict[str, Any],
+) -> tuple[bool, float, str]:
+    """Detect whether an illustrated_transcript chunk was compressed into a summary
+    or drifted into third-person reporter voice instead of faithful light editing.
+    """
+    src_text = " ".join(c.text for c in chunk)
+    src_chars = len(src_text)
+    sections = parsed.get("sections") or []
+    paragraphs = [
+        str(p).strip()
+        for s in sections
+        if isinstance(s, dict)
+        for p in (s.get("paragraphs") or [])
+        if str(p).strip()
+    ]
+    edited_chars = sum(len(p) for p in paragraphs)
+    retention = edited_chars / max(src_chars, 1)
+
+    is_english_src = compute_cjk_ratio(src_text) < 0.20
+    min_src_len = 400 if is_english_src else 200
+    min_retention = 0.24 if is_english_src else 0.58
+
+    reasons: list[str] = []
+    if src_chars >= min_src_len and retention < min_retention:
+        reasons.append(f"保留率 {retention:.1%} < {min_retention:.0%} ({edited_chars}/{src_chars} 字)")
+
+    if len(paragraphs) >= 2:
+        third_person_hits = sum(1 for p in paragraphs if _THIRD_PERSON_SUMMARY_RE.match(p))
+        if third_person_hits >= 2 and (third_person_hits / len(paragraphs)) >= 0.5:
+            reasons.append(f"退化为第三人称摘要腔（{third_person_hits}/{len(paragraphs)} 段）")
+
+    return bool(reasons), retention, "；".join(reasons)
+
+
 def _chunk_cues(
     cues: list[TranscriptCue],
     max_cues_per_chunk: int = 200,
     max_window_sec: float = 900.0,
+    max_chunk_chars: int = 0,
 ) -> list[list[TranscriptCue]]:
     if not cues:
         return []
     chunks: list[list[TranscriptCue]] = []
     cur: list[TranscriptCue] = []
+    cur_chars = 0
     chunk_start = cues[0].start_sec
 
     for cue in cues:
-        if cur and (
-            len(cur) >= max_cues_per_chunk or (cue.end_sec - chunk_start) >= max_window_sec
-        ):
+        cue_len = len(cue.text)
+        exceeds_cues = len(cur) >= max_cues_per_chunk
+        exceeds_time = (cue.end_sec - chunk_start) >= max_window_sec
+        exceeds_chars = max_chunk_chars > 0 and (cur_chars + cue_len) > max_chunk_chars
+        if cur and (exceeds_cues or exceeds_time or exceeds_chars):
             chunks.append(cur)
             cur = [cue]
+            cur_chars = cue_len
             chunk_start = cue.start_sec
         else:
             cur.append(cue)
+            cur_chars += cue_len
     if cur:
         chunks.append(cur)
     return chunks
@@ -195,7 +244,25 @@ async def run_edit(
     text_model: str | None = None,
     log: Callable[[str], None],
 ) -> DraftArtifact:
-    chunks = _chunk_cues(transcript.cues)
+    full_src_text = " ".join(c.text for c in transcript.cues)
+    is_english_video = compute_cjk_ratio(full_src_text) < 0.20
+
+    if mode == "structured_notes":
+        chunks = _chunk_cues(
+            transcript.cues,
+            max_cues_per_chunk=200,
+            max_window_sec=600.0,
+            max_chunk_chars=9000,
+        )
+    else:
+        # Lossless illustrated transcript: keep chunks focused (~4 min & bounded chars)
+        # so the LLM stays in its sweet spot and never summarizes/compresses the back half.
+        chunks = _chunk_cues(
+            transcript.cues,
+            max_cues_per_chunk=120,
+            max_window_sec=240.0,
+            max_chunk_chars=4200 if is_english_video else 2400,
+        )
     if not chunks:
         raise RuntimeError("字幕内容为空，无法进行精读整理。")
 
@@ -204,7 +271,7 @@ async def run_edit(
         if mode == "structured_notes"
         else TRANSCRIPT_EDIT_SYSTEM_PROMPT
     )
-    mode_label = "结构化总结笔记" if mode == "structured_notes" else "图文精读稿"
+    mode_label = "结构化总结笔记" if mode == "structured_notes" else "图文精读稿（无损轻整理）"
     log(
         f"[edit] Mode={mode_label} | Splitting {len(transcript.cues)} cues into {len(chunks)} chronological chunk(s)..."
     )
@@ -215,23 +282,38 @@ async def run_edit(
     sec_counter = 0
     fig_counter = 0
     repaired_chunks = 0
+    expanded_chunks = 0
     per_chunk_fig_budget = max(1, (max_figures + len(chunks) - 1) // len(chunks))
     prev_heading = ""
+    chunk_max_tokens = 8192 if mode != "structured_notes" else 4096
 
     for idx, chunk in enumerate(chunks, start=1):
         chunk_start = chunk[0].start_sec
         chunk_end = max(chunk[-1].end_sec, chunk_start + 5.0)
         start_ts = format_timestamp(chunk_start)
         end_ts = format_timestamp(chunk_end)
-        log(f"[edit] Chunk {idx}/{len(chunks)} ({start_ts} - {end_ts}, {len(chunk)} cues)...")
+        chunk_src_chars = sum(len(c.text) for c in chunk)
+        log(
+            f"[edit] Chunk {idx}/{len(chunks)} ({start_ts} - {end_ts}, {len(chunk)} cues, {chunk_src_chars} src chars)..."
+        )
 
         prev_ctx = f"上一分段末尾章节标题：{prev_heading}\n" if prev_heading else ""
+        if mode == "structured_notes":
+            style_constraint = f"本段提炼 1~2 个简体中文知识模块，最多建议配图数：{per_chunk_fig_budget}"
+        else:
+            chunk_is_en = compute_cjk_ratio(" ".join(c.text for c in chunk)) < 0.20
+            target_min = int(chunk_src_chars * (0.28 if chunk_is_en else 0.70))
+            style_constraint = (
+                f"本小段原始字幕共 {chunk_src_chars} 字符。请严格做【无损逐段轻整理】（保持讲者第一人称口吻，严禁压缩总结、严禁使用“讲者指出/他认为”第三人称概括），"
+                f"建议输出不少于 {max(target_min, 120)} 字的流畅简体中文，划分 1 个（最多 2 个）章节，最多建议配图数：{per_chunk_fig_budget}"
+            )
+
         user_prompt = (
             f"视频标题：{meta.title}\n"
             f"视频作者：{meta.channel}\n"
             f"当前分段：第 {idx}/{len(chunks)} 段（绝对时间范围 {start_ts} -- {end_ts}，即 {int(chunk_start)}s -- {int(chunk_end)}s）\n"
             f"{prev_ctx}"
-            f"本段最多划分 2 个简体中文章节，最多建议配图数：{per_chunk_fig_budget}\n\n"
+            f"{style_constraint}\n\n"
             f"原始时间戳字幕如下：\n{_format_cues_for_prompt(chunk)}"
         )
 
@@ -240,12 +322,56 @@ async def run_edit(
             user_content=user_prompt,
             model=text_model,
             temperature=0.2,
+            max_tokens=chunk_max_tokens,
         )
         usage_acc.add(call_usage)
         log(
             f"[edit] Chunk {idx} done in {call_usage.duration_ms}ms "
             f"(in={call_usage.prompt_tokens}, out={call_usage.completion_tokens}, ¥{call_usage.cost_cny:.4f})"
         )
+
+        # Deterministic Anti-Compression Guard (for lossless illustrated_transcript mode)
+        if mode != "structured_notes":
+            over_comp, ret_ratio, comp_reason = is_chunk_over_compressed(chunk, parsed)
+            if over_comp:
+                log(
+                    f"[edit] Fidelity guard triggered in chunk {idx} ({comp_reason}); "
+                    "auto-expanding back to full lossless transcript..."
+                )
+                try:
+                    expand_prompt = (
+                        f"视频标题：{meta.title}\n"
+                        f"视频作者：{meta.channel}\n"
+                        f"绝对时间范围：{start_ts} -- {end_ts}（{int(chunk_start)}s -- {int(chunk_end)}s）\n"
+                        f"质检驳回原因：{comp_reason}\n\n"
+                        f"【原始时间戳字幕（必须完整忠实还原全部细节）】\n{_format_cues_for_prompt(chunk)}\n\n"
+                        f"【刚才被过度压缩的草稿（仅供参考章节名与配图槽位，正文必须对照原字幕重写展开）】\n"
+                        f"{json.dumps(parsed, ensure_ascii=False)}"
+                    )
+                    expanded, exp_usage = await llm_client.chat_json(
+                        system_prompt=TRANSCRIPT_FIDELITY_EXPAND_PROMPT,
+                        user_content=expand_prompt,
+                        model=text_model,
+                        temperature=0.2,
+                        max_tokens=chunk_max_tokens,
+                    )
+                    usage_acc.add(exp_usage)
+                    still_comp, exp_ratio, _ = is_chunk_over_compressed(chunk, expanded)
+                    if (
+                        isinstance(expanded.get("sections"), list)
+                        and expanded["sections"]
+                        and (exp_ratio > ret_ratio or (not still_comp and exp_ratio >= ret_ratio * 0.95))
+                    ):
+                        parsed = expanded
+                        expanded_chunks += 1
+                        log(
+                            f"[edit] Chunk {idx} fidelity expanded ({ret_ratio:.1%} -> {exp_ratio:.1%}, "
+                            f"+¥{exp_usage.cost_cny:.4f})."
+                        )
+                    else:
+                        log(f"[edit] Chunk {idx} expansion did not improve fidelity; keeping original.")
+                except Exception as exc:
+                    log(f"[edit] Chunk {idx} fidelity expansion failed ({exc}); keeping original.")
 
         # Deterministic Language Drift Guard: auto-repair English-drifted chunks to Simplified Chinese
         drifted, min_cjk = _chunk_has_language_drift(parsed)
@@ -260,6 +386,7 @@ async def run_edit(
                     user_content=json.dumps(parsed, ensure_ascii=False),
                     model=text_model,
                     temperature=0.15,
+                    max_tokens=chunk_max_tokens,
                 )
                 usage_acc.add(repair_usage)
                 _, repaired_min_cjk = _chunk_has_language_drift(repaired)
@@ -377,14 +504,16 @@ async def run_edit(
     draft = DraftArtifact(
         title=meta.title,
         description=final_description,
+        mode=mode,
         suggested_tags=final_tags,
         sections=all_sections,
         language_drift_repaired_chunks=repaired_chunks,
+        over_compressed_repaired_chunks=expanded_chunks,
     )
     out_file = job_dir / "03_draft.json"
     out_file.write_text(draft.model_dump_json(indent=2), encoding="utf-8")
     log(
         f"[edit] Produced {len(all_sections)} sections and {fig_counter} figure slots "
-        f"(language_drift_repaired_chunks={repaired_chunks})."
+        f"(fidelity_expanded={expanded_chunks}, language_drift_repaired={repaired_chunks})."
     )
     return draft

@@ -33,3 +33,22 @@
   2. **EJS 解算与轻量化抽帧流**：升级 `yt-dlp>=2026.12.0`，在 `YouTubeAdapter._base_cmd()` 自动注入 `--js-runtimes node`，并将抽帧用视频流精简为 720p MP4；
   3. **状态机式 SRT 解析与滚动去重**（`studio/backend/app/adapters/base.py`）：重写 `parse_srt_file(dedupe_rolling=True)`，兼容时间戳后空行并自动去重双行滚动字幕，实测将 20 分钟 YouTube 视频 `tUPPVhBBcoM` 原声字幕从 **`1152` 条精准去重为 `579` 条**，零台词遗漏、零 429 报错。
   4. **单测回归**：`test_youtube_srt_dedupe_and_subtitle_priority`。
+
+---
+
+## Case 03：图文精读模式「大块输入导致后半段偷懒压缩 + 退化为第三人称摘要腔」
+
+- **来源样本**：
+  - `2b871b9f46`（*Software Engineering Is Becoming Factory Engineering — Zach Lloyd, Warp*，20:36，英文原声 `17,619` 字符）
+  - `98709d8aca`（*人机协作的视角，AI 时代的学习指南与焦虑缓解*，18:23，中文原声 `7,631` 字符）
+- **复现现象（Before）**：
+  - 由于图文精读模式此前与总结模式共用 `max_window_sec=900s`（15 分钟超大块）且未传 `max_tokens`，单次 LLM 输出天然收敛在 ~1,000–1,500 字舒适区，导致严重的**前详后略 / 全文压缩**：
+    - `2b871b9f46` 全文 `17,619` 英文字符仅产出 `2,728` 汉字（总保留率 **`15.5%`**，`sec_01` 仅 **`11.7%`**），且后半段（`sec_03`、`sec_04`）突然从第一人称退化为“讲者强调…他将这一新范式称为…”的第三人称摘要；
+    - `98709d8aca` 全文 `7,631` 汉字仅保留 `3,278` 汉字（**`43.0%`**），其中 `sec_02`（5 分钟 `2,136` 字）被压缩成 3 段共 **`411` 字（`19.2%`）**。
+- **工程修复（After）**：
+  1. **模式差异化细分分块 + 显式输出预算**（`s3_edit.py` + `llm/client.py`）：`illustrated_transcript` 模式收紧为 **`max_window_sec=240s`（4 分钟）+ 字符上限（中文 `2,400` 字 / 英文 `4,200` 字符）+ `max_tokens=8192`**，让每块无损输出正好落在模型最高质量区间内，彻底杜绝大块压缩。
+  2. **1:1 对齐 `bilibili-illustrated-transcript-pdf` 无损轻整理 Prompt**（`prompts.py`）：内置正反例对照，严禁第三人称总结腔，要求完整保留讲者第一人称口吻与所有例子、步骤、纠错与收尾讨论，并在每段 `user_prompt` 动态给出下限字数锚点。
+  3. **确定性防压缩与防摘要腔自愈护栏**（`is_chunk_over_compressed` + `TRANSCRIPT_FIDELITY_EXPAND_PROMPT`）：逐块检查保留率（中文 `< 58%` / 英文 `< 24%`）及第三人称摘要句式占比（`>= 50%`），触发即对照原字幕自动展开重写，并记录 `over_compressed_repaired_chunks`。
+  4. **Verify 单节最低保留率红线**（`s6_render_verify.py`）：新增 `min_section_retention_pct`，专门拦截“前半段写得细、后半段偷懒压缩”的偏科生成。
+  5. **单测回归**：`test_lossless_chunking_and_anti_compression_guard`。
+

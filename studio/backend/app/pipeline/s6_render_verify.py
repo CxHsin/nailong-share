@@ -256,14 +256,39 @@ def _run_verify_checks(
     edited_chars = sum(len(p) for s in draft.sections for p in s.paragraphs)
     retention_pct = round((edited_chars / max(raw_chars, 1)) * 100.0, 1) if raw_chars > 0 else 100.0
     is_english_source = compute_cjk_ratio(raw_text) < 0.20
-    min_retention = 12.0 if is_english_source else 25.0
+    is_lossless_mode = draft.mode != "structured_notes"
+    if is_lossless_mode:
+        min_retention = 22.0 if is_english_source else 52.0
+    else:
+        min_retention = 12.0 if is_english_source else 20.0
+
+    # Per-section minimum retention guard (catches "detailed front half + compressed back half")
+    sec_retentions: list[float] = []
+    min_src_guard = 400 if is_english_source else 250
+    for s in draft.sections:
+        sec_src = sum(
+            len(c.text)
+            for c in transcript.cues
+            if c.start_sec >= s.start_sec - 2.0 and c.end_sec <= s.end_sec + 2.0
+        )
+        if sec_src >= min_src_guard:
+            sec_ed = sum(len(p) for p in s.paragraphs)
+            sec_retentions.append(round((sec_ed / sec_src) * 100.0, 1))
+    min_section_retention_pct = min(sec_retentions) if sec_retentions else retention_pct
+    per_sec_floor = (18.0 if is_english_source else 40.0) if is_lossless_mode else 0.0
+
     checks.append(
         VerifyCheckItem(
             name="时间轴覆盖率与信息保真度",
-            passed=coverage_pct >= 75.0 and retention_pct >= min_retention,
+            passed=(
+                coverage_pct >= 75.0
+                and retention_pct >= min_retention
+                and min_section_retention_pct >= per_sec_floor
+            ),
             detail=(
-                f"时间覆盖 {coverage_pct}%（目标 >= 75%），正文信息保留率 {retention_pct}%"
-                f"（{edited_chars}/{raw_chars} 字，{'英译中' if is_english_source else '中文'}基准 >= {min_retention:.0f}%）"
+                f"时间覆盖 {coverage_pct}%（目标 >= 75%），全文信息保留率 {retention_pct}%"
+                f"（{edited_chars}/{raw_chars} 字，{'英译中' if is_english_source else '中文'}基准 >= {min_retention:.0f}%），"
+                f"单节最低保留 {min_section_retention_pct}%，防压缩自动展开 {draft.over_compressed_repaired_chunks} 段"
             ),
         )
     )
@@ -375,6 +400,8 @@ def _run_verify_checks(
         chinese_ratio_pct=chinese_ratio_pct,
         drifted_sections=len(drifted_sec_ids),
         language_drift_repaired_chunks=draft.language_drift_repaired_chunks,
+        over_compressed_repaired_chunks=draft.over_compressed_repaired_chunks,
+        min_section_retention_pct=min_section_retention_pct,
         total_figures_requested=len(slots),
         total_candidates_extracted=total_cands,
         vlm_rejected_candidates=vlm_rejected,
