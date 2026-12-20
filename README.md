@@ -2,14 +2,18 @@
 
 **留下值得重读的内容。**
 
-Nailong Share 既是公开的高保真图文精读阅读站（[nailong-share.vercel.app](https://nailong-share.vercel.app)），也是一套**零数据库、开箱即用的一人一站开源模板**：把值得反复学习的视频与长文整理为保留推导与同步画面的网页正文 + 书本级 PDF，同时通过**混合检索 Remote MCP** 暴露给任意 AI 客户端直接检索与引用。
+Nailong Share 是一套**一体化开源精读知识基础设施（All-in-One Monorepo）**——既包含线上可直接访问的高保真阅读站（[nailong-share.vercel.app](https://nailong-share.vercel.app)）与**零数据库混合检索 Remote MCP**，也在同一仓库内内置了本地出版工作台 **`studio/`**（支持 Bilibili / YouTube 链接一键生成图文精读稿或结构化课程 PDF，并自动发布回本站）。
+
+你可以按两种方式使用本仓库：
+
+- **直接作为读者 / Agent 用户**：打开在线阅读站免费读全文、下 PDF，或将 Remote MCP（`https://nailong-share.vercel.app/api/mcp`）接入 Codex / Antigravity / Cursor / Claude 直接语义检索全部精读知识。
+- **Fork 搭建你自己的精读站（一人一站一条龙）**：点击一键部署到 Vercel 获得你的个人静态站与专属 Remote MCP；在本地运行本仓库自带的 `studio/`，贴入视频链接即可自动完成转写、视觉审帧、PDF 编译并一键发布到你自己的仓库。
 
 相比常见的“2 分钟视频速览总结工具”，Nailong Share 聚焦在**高保真精读出版**与**人机双端知识基础设施**：
 
-- **在线阅读全文**：保留原讲者顺序、例子、公式、代码与同步配图，支持深浅主题与章节目录跳转。
-- **保存 PDF**：阅读页文末一键下载 LaTeX 精排 PDF，适合离线精读与收藏。
-- **混合检索 Remote MCP**：支持通过 Streamable HTTP Remote MCP（`https://nailong-share.vercel.app/api/mcp`）或 `/llms.txt`，用自然语言中文/英文直接检索和按章节读取全部笔记。
-- **一人一站、零运维成本**：纯静态 Astro + Pagefind + 构建期 Int8 量化向量缓存，无需外接向量数据库，Fork 后 1 分钟即可免费部署属于你自己的精读站与专属 Remote MCP。
+- **双风格出版引擎（`studio/`）**：支持「图文精读（保留原讲解顺序与推导）」与「结构化总结笔记（课程讲义）」两种成稿风格，支持多平台可插拔 `SourceAdapter`、零登录云端 ASR 兜底、VLM 视觉核验选帧（扩窗自愈 + 感知哈希去重）、文章沉浸式审校与自动化 Verify 质检。
+- **书本级排版与双端消费**：XeLaTeX 精排 PDF + Astro 静态阅读页（时间戳直达原视频、悬浮目录、深浅配色、代码与公式排版）。
+- **零数据库混合检索 Remote MCP**：构建期 Int8 标量量化向量缓存 + 中文/英文 BM25 + RRF 融合排序，无需购买任何外部向量数据库即可免费运行在 Vercel 上。
 
 阅读无需登录。欢迎把你认为值得重读的内容[推荐给我们](https://github.com/CxHsin/nailong-share/issues/new)，也欢迎 Fork 搭建自己的知识站。
 
@@ -47,14 +51,27 @@ Nailong Share 既是公开的高保真图文精读阅读站（[nailong-share.ver
 
 > *注：v3 延迟为 30 题全冷查询的远程 Embedding RTT 均值；线上热门查询命中内存 LRU 缓存后回落至 5 ms 内。
 
-## 一键搭建你自己的精读站（一人一站）
+## 一键搭建你自己的精读站 + 本地出版台（一人一站一条龙）
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FCxHsin%2Fnailong-share)
 
-1. 点击上方按钮或 Fork 本仓库到你自己的 GitHub 账号。
-2. 替换或清空 `src/content/notes/` 与 `public/media/`，按下方格式放入你自己的笔记与 PDF。
-3. **（可选）开启语义混合检索**：参考 [`.env.example`](.env.example)，在本地 `.env.local` 与 Vercel 项目的 Environment Variables 中配置 `DASHSCOPE_API_KEY`（或任意 OpenAI 兼容的 `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL`）。不配置也能免费运行完整的中文 BM25 检索。
-4. 推送到 GitHub 后 Vercel 自动完成构建，即刻拥有你的个人精读站与专属 `https://<your-site>/api/mcp`。
+1. 点击上方按钮或 Fork 本仓库到你自己的 GitHub 账号，Vercel 会自动忽略 `studio/` 目录，仅构建并部署极速静态站点与 `/api/mcp`。
+2. **（可选）开启语义混合检索**：参考 [`.env.example`](.env.example)，在本地 `.env.local` 与 Vercel 项目的 Environment Variables 中配置 `DASHSCOPE_API_KEY`（或任意 OpenAI 兼容的 `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL`）。不配置也能免费运行完整的中文 BM25 检索。
+3. **启动内置本地出版工作台（`studio/`）**：克隆你自己的仓库到本地，执行一次构建后即可打开 `http://127.0.0.1:8000` 粘贴 Bilibili / YouTube 链接全自动生成精读文章与 PDF，并一键发布回本仓库 `src/content/notes/`（自动定位仓库根目录，零路径配置）：
+
+```powershell
+# 安装 Python 依赖（需本机已装 yt-dlp、ffmpeg、xelatex）
+python -m pip install -r studio/backend/requirements.txt
+
+# 构建工作台前端（与 Nailong Share 1:1 统一深浅编辑风 UI）
+cd studio/frontend && npm install && npm run build
+
+# 启动单端口本地出版工作台
+cd ../backend
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+4. 在 `studio/` 审校满意后点「发布到站点」，会自动写入笔记、配图、PDF 并重建 Hybrid MCP 向量缓存；`git push` 后 Vercel 自动上线你的新文章与最新 MCP 知识库。详细架构见 [`studio/README.md`](studio/README.md)。
 
 ## 推荐好文章或视频
 

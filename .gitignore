@@ -10,3 +10,16 @@ api/_generated/
 .env
 .env.local
 .env.*.local
+studio/workspace/
+studio/frontend/node_modules/
+studio/frontend/dist/
+studio/.env
+studio/.env.local
+studio/.env.*.local
+studio/backend/.venv/
+studio/backend/venv/
+studio/backend/.pytest_cache/
+*.pyc
+*.db
+*.db-wal
+*.db-shm

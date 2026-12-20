@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.adapters import list_supported_platforms, resolve_adapter
+from app.adapters.base import format_duration, format_timestamp, parse_srt_file
+from app.db import create_job_record, get_job_record, init_db, update_step_run
+from app.llm.client import estimate_cost_cny, extract_json_object
+from app.main import app
+from app.models import (
+    DraftArtifact,
+    DraftSection,
+    FrameCandidate,
+    FrameSlot,
+    MediaMetadata,
+    TranscriptArtifact,
+    TranscriptCue,
+)
+from app.pipeline.s6_render_verify import _render_latex_source, _render_website_markdown, _run_verify_checks
+
+
+def test_adapter_registry_routing():
+    assert "bilibili" in list_supported_platforms()
+    assert "youtube" in list_supported_platforms()
+
+    b1 = resolve_adapter("BV1aZpi6UEF6")
+    assert b1.platform == "bilibili"
+    assert b1.normalize_url("BV1aZpi6UEF6") == "https://www.bilibili.com/video/BV1aZpi6UEF6/"
+
+    b2 = resolve_adapter("https://b23.tv/abc123")
+    assert b2.platform == "bilibili"
+
+    yt = resolve_adapter("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert yt.platform == "youtube"
+
+    try:
+        resolve_adapter("https://example.com/unknown")
+        assert False, "Expected ValueError for unsupported URL"
+    except ValueError as exc:
+        assert "SourceAdapter" in str(exc)
+
+
+def test_srt_parser_and_time_formatters(tmp_path: Path):
+    srt = tmp_path / "sample.srt"
+    srt.write_text(
+        "1\n00:00:01,500 --> 00:00:05,200\n大家好，今天聊聊混合检索。\n\n"
+        "2\n00:00:05,300 --> 00:00:10,000\n<b>BM25</b> 加上向量 RRF 非常稳。\n",
+        encoding="utf-8",
+    )
+    cues = parse_srt_file(srt)
+    assert len(cues) == 2
+    assert cues[0].start_sec == 1.5
+    assert cues[1].text == "BM25 加上向量 RRF 非常稳。"
+    assert format_timestamp(3661) == "01:01:01"
+    assert format_duration(125) == "02:05"
+
+
+def test_llm_helpers():
+    parsed = extract_json_object('Here is result:\n```json\n{"best_label": "B", "score": 9.1}\n```')
+    assert parsed["best_label"] == "B"
+    cost = estimate_cost_cny("qwen-plus", 10_000, 2_000)
+    assert cost > 0
+
+
+def test_sqlite_checkpoint_and_cost_aggregation(tmp_path: Path):
+    db_file = tmp_path / "test.db"
+    init_db(db_file)
+    job = create_job_record("job001", "https://www.bilibili.com/video/BV1aZpi6UEF6/", "bilibili", True, 6, {}, db_path=db_file)
+    assert job.id == "job001"
+    assert len(job.steps) == 6
+
+    update_step_run("job001", "edit", status="done", duration_ms=1200, prompt_tokens=5000, completion_tokens=1500, cost_cny=0.007, db_path=db_file)
+    update_step_run("job001", "frames", status="done", duration_ms=3400, prompt_tokens=3000, completion_tokens=500, cost_cny=0.00675, db_path=db_file)
+
+    reloaded = get_job_record("job001", db_path=db_file)
+    assert reloaded is not None
+    assert reloaded.total_prompt_tokens == 8000
+    assert reloaded.total_completion_tokens == 2000
+    assert abs(reloaded.total_cost_cny - 0.01375) < 1e-6
+
+
+def test_render_markdown_latex_and_verify(tmp_path: Path):
+    out_dir = tmp_path / "06_output"
+    fig_dir = out_dir / "figures"
+    fig_dir.mkdir(parents=True)
+
+    # Create valid cover & figure images
+    Image.new("RGB", (1280, 720), color=(30, 80, 120)).save(out_dir / "cover.jpg")
+    Image.new("RGB", (1280, 720), color=(60, 110, 150)).save(fig_dir / "fig_01.jpg")
+
+    meta = MediaMetadata(
+        platform="bilibili",
+        source_id="BV1test",
+        url="https://www.bilibili.com/video/BV1test/",
+        title="测试精读视频",
+        channel="测试UP主",
+        publish_date="2026-12-20",
+        duration_sec=120,
+        duration_label="02:00",
+        cover_path="cover.jpg",
+    )
+    transcript = TranscriptArtifact(
+        source="人工 CC",
+        cues=[
+            TranscriptCue(index=1, start_sec=0.0, end_sec=60.0, text="第一段讲解"),
+            TranscriptCue(index=2, start_sec=60.0, end_sec=120.0, text="第二段讲解"),
+        ],
+    )
+    draft = DraftArtifact(
+        title="测试精读视频：图文精读稿",
+        description="这是一段测试简介。",
+        suggested_tags=["智能体", "测试"],
+        sections=[
+            DraftSection(
+                section_id="sec_01",
+                heading="核心架构讲解",
+                start_sec=0.0,
+                end_sec=120.0,
+                time_range="00:00:00--00:02:00",
+                paragraphs=["讲者先给出了架构图并说明边界条件（100% 覆盖 & 验证）。"],
+                editor_notes=["编者补充说明。"],
+            )
+        ],
+    )
+    slots = [
+        FrameSlot(
+            slot_id="fig_01",
+            section_id="sec_01",
+            section_heading="核心架构讲解",
+            time_range="00:00:15--00:00:45",
+            start_sec=15.0,
+            end_sec=45.0,
+            excerpt="讲者先给出了架构图",
+            caption="核心架构总览图",
+            included=True,
+            selected_filename="B_00030.jpg",
+            vlm_recommended_filename="A_00020.jpg",
+            candidates=[
+                FrameCandidate(frame_ts=20.0, frame_label="00:00:20", filename="A_00020.jpg", width=1280, height=720, vlm_score=8.0, rejected=False),
+                FrameCandidate(frame_ts=30.0, frame_label="00:00:30", filename="B_00030.jpg", width=1280, height=720, vlm_score=9.1, rejected=False),
+                FrameCandidate(frame_ts=40.0, frame_label="00:00:40", filename="C_00040.jpg", width=1280, height=720, vlm_score=3.0, rejected=True),
+            ],
+        )
+    ]
+
+    tex_path = _render_latex_source(meta, transcript, draft, slots, out_dir)
+    tex_text = tex_path.read_text(encoding="utf-8")
+    assert r"\section{核心架构讲解}" in tex_text
+    assert r"100\% 覆盖 \& 验证" in tex_text
+
+    md_text = _render_website_markdown(meta, draft, slots, out_dir, slug="test-note")
+    assert 'cover: "/media/test-note/cover.jpg"' in md_text
+    assert 'src="/media/test-note/fig_01.jpg"' in md_text
+
+    report = _run_verify_checks(meta, transcript, draft, slots, out_dir, pdf_path=None)
+    assert report.transcript_coverage_pct == 100.0
+    assert report.vlm_rejected_candidates == 1
+    assert report.human_overridden_slots == 1
+
+
+def test_api_health_and_validation():
+    client = TestClient(app)
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok"
+    assert "bilibili" in body["supported_platforms"]
+
+    s = client.get("/api/settings")
+    assert s.status_code == 200
+    assert "asr_model" in s.json()
+
+    bad = client.post("/api/jobs", json={"url": "https://unsupported.invalid/123"})
+    assert bad.status_code == 400
+
+
+def test_asr_chunk_splitter_and_ahash(tmp_path: Path):
+    from app.pipeline.s2_transcribe import _split_chunk_text_into_cues
+    from app.pipeline.s4_frames import _compute_ahash, _hamming_distance
+
+    cues = _split_chunk_text_into_cues("第一句话讲解背景。第二句话给出结论！", 1, 60, 180.0, 1)
+    assert len(cues) == 2
+    assert cues[0].start_sec == 60.0
+    assert cues[1].end_sec <= 120.0
+
+    p1 = tmp_path / "a.jpg"
+    p2 = tmp_path / "b.jpg"
+    Image.new("RGB", (64, 64), color=(100, 100, 100)).save(p1)
+    Image.new("RGB", (64, 64), color=(102, 102, 102)).save(p2)
+    assert _hamming_distance(_compute_ahash(p1), _compute_ahash(p2)) <= 2
+
+    from app.pipeline.s6_render_verify import _render_inline_latex
+    tex = _render_inline_latex("重点是 **BM25 + RRF**，模型用 `qwen3-vl-plus`（100% 稳定）。")
+    assert r"\textbf{BM25 + RRF}" in tex
+    assert r"\texttt{qwen3-vl-plus}" in tex
+    assert r"100\%" in tex

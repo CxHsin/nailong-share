@@ -1,0 +1,1422 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { ArticlePayload, FrameSlot, HealthPayload, JobDetail, PublicSettings } from './types';
+
+const STEP_LABELS: Record<string, string> = {
+  probe: '探测元数据',
+  transcribe: '字幕 / 云端ASR',
+  edit: '高保真成稿',
+  frames: 'VLM 核验选帧',
+  review: '选帧定稿',
+  render: 'PDF 编译质检',
+};
+
+const STEP_ORDER = ['probe', 'transcribe', 'edit', 'frames', 'review', 'render'];
+
+const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
+  pending: { label: '排队中', cls: '' },
+  running: { label: '生成中', cls: 'warn' },
+  waiting_review: { label: '待审校插图', cls: 'warn' },
+  ready: { label: 'PDF 已就绪', cls: 'ok' },
+  published: { label: '已发布', cls: 'ok' },
+  failed: { label: '已中断', cls: 'err' },
+};
+
+const MODE_LABELS: Record<string, string> = {
+  illustrated_transcript: '图文精读',
+  structured_notes: '结构化总结',
+};
+
+function parseJobIdFromHash(): string | null {
+  const m = window.location.hash.match(/^#\/job\/([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : null;
+}
+
+/** Build exact timestamp deep-link for Bilibili (?t=sec) or YouTube (&t=secs). */
+function buildTimestampUrl(baseUrl: string, platform: string, seconds: number): string {
+  const sec = Math.max(0, Math.floor(seconds));
+  try {
+    const u = new URL(baseUrl);
+    if (platform === 'youtube' || u.hostname.includes('youtu')) {
+      u.searchParams.set('t', `${sec}s`);
+    } else {
+      u.searchParams.set('t', String(sec));
+    }
+    return u.toString();
+  } catch {
+    return baseUrl;
+  }
+}
+
+/** Render inline **bold** and `code` cleanly in editorial prose without dangerouslySetInnerHTML. */
+function renderInlineProse(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return <code key={idx}>{part.slice(1, -1)}</code>;
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function buildCopyableMarkdown(article: ArticlePayload, slotMap: Map<string, FrameSlot>): string {
+  const lines: string[] = [
+    `# ${article.title}`,
+    '',
+    `> ${article.description}`,
+    '',
+    `- **作者 / 频道**：${article.meta.channel}`,
+    `- **发布日期**：${article.meta.publish_date} · **时长**：${article.meta.duration_label}`,
+    `- **原始链接**：${article.meta.url}`,
+    '',
+  ];
+
+  for (const sec of article.sections) {
+    lines.push(`## ${sec.heading}`, '', `*视频时间：${sec.time_range}*`, '');
+    const secSlots = sec.slots.map((s) => slotMap.get(s.slot_id) ?? s).filter((s) => s.included);
+    sec.paragraphs.forEach((p, idx) => {
+      lines.push(p, '');
+      if (idx === 0) {
+        for (const slot of secSlots) {
+          const cand = slot.candidates.find((c) => c.filename === slot.selected_filename);
+          lines.push(`> [配图 · 源帧 ${cand?.frame_label ?? '-'}] ${slot.caption}`, '');
+        }
+      }
+    });
+    for (const note of sec.editor_notes) {
+      lines.push(`> **编者注**：${note}`, '');
+    }
+  }
+  return lines.join('\n').trim();
+}
+
+export function App() {
+  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
+    document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+  );
+  const [health, setHealth] = useState<HealthPayload | null>(null);
+  const [jobs, setJobs] = useState<JobDetail[]>([]);
+  const [feedFilter, setFeedFilter] = useState<'all' | 'ready' | 'published'>('all');
+
+  // 2-view router: null = Home Feed, string = Dedicated Reading & Review View
+  const [activeJobId, setActiveJobId] = useState<string | null>(() => parseJobIdFromHash());
+  const [activeJob, setActiveJob] = useState<JobDetail | null>(null);
+  const [article, setArticle] = useState<ArticlePayload | null>(null);
+  const [slots, setSlots] = useState<FrameSlot[]>([]);
+  const [logs, setLogs] = useState<string[]>([]);
+
+  // Home Composer state
+  const [urlInput, setUrlInput] = useState('');
+  const [outputMode, setOutputMode] = useState<'illustrated_transcript' | 'structured_notes'>(
+    'illustrated_transcript',
+  );
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [pauseForReview, setPauseForReview] = useState(false);
+  const [maxFigures, setMaxFigures] = useState(6);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Reading View progressive-disclosure toggles
+  const [reviewMode, setReviewMode] = useState(false);
+  const [openPickerSlot, setOpenPickerSlot] = useState<string | null>(null);
+  const [hasUnsavedFrameEdits, setHasUnsavedFrameEdits] = useState(false);
+  const [showPipelinePanel, setShowPipelinePanel] = useState(false);
+  const [showVerifyPanel, setShowVerifyPanel] = useState(false);
+  const [showPublishPanel, setShowPublishPanel] = useState(false);
+  const [copiedMd, setCopiedMd] = useState(false);
+  const [activeTocId, setActiveTocId] = useState<string>('');
+
+  // Publish state
+  const [pubSlug, setPubSlug] = useState('');
+  const [pubDesc, setPubDesc] = useState('');
+  const [pubTags, setPubTags] = useState('');
+  const [pubMsg, setPubMsg] = useState<string | null>(null);
+  const [publishing, setPublishing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+
+  // Settings Modal state
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsForm, setSettingsForm] = useState({
+    api_key: '',
+    base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    text_model: 'qwen-plus',
+    vision_model: 'qwen3-vl-plus',
+    asr_model: 'qwen3-asr-flash',
+    cookies_from_browser: '',
+    bilibili_cookie: '',
+    nailong_share_dir: '',
+  });
+  const [publicSettings, setPublicSettings] = useState<PublicSettings | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  const esRef = useRef<EventSource | null>(null);
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
+
+  const navigateHome = () => {
+    window.location.hash = '#/';
+    setActiveJobId(null);
+    refreshJobs();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const navigateJob = (jobId: string) => {
+    window.location.hash = `#/job/${jobId}`;
+    setActiveJobId(jobId);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    const onHash = () => setActiveJobId(parseJobIdFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // Keyboard-first shortcuts: '/' focuses Home URL bar, 'Escape' closes modal or returns Home
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+      if (e.key === '/' && !inInput && !activeJobId && !settingsOpen) {
+        e.preventDefault();
+        urlInputRef.current?.focus();
+      } else if (e.key === 'Escape') {
+        if (settingsOpen) {
+          setSettingsOpen(false);
+        } else if (openPickerSlot) {
+          setOpenPickerSlot(null);
+        } else if (!inInput && activeJobId) {
+          navigateHome();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeJobId, settingsOpen, openPickerSlot]);
+
+  // Active section tracking — 1:1 with Nailong Share SideToc.astro scroll logic
+  useEffect(() => {
+    if (!article || article.sections.length === 0) return;
+    let pending = false;
+    const updateSection = () => {
+      const header = document.querySelector('.site-header');
+      const threshold = (header ? header.getBoundingClientRect().bottom : 56) + 40;
+      let current = article.sections[0].section_id;
+      for (const sec of article.sections) {
+        const el = document.getElementById(sec.section_id);
+        if (el && el.getBoundingClientRect().top <= threshold) {
+          current = sec.section_id;
+        }
+      }
+      setActiveTocId(current);
+      pending = false;
+    };
+    const onScroll = () => {
+      if (!pending) {
+        pending = true;
+        requestAnimationFrame(updateSection);
+      }
+    };
+    updateSection();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', updateSection);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', updateSection);
+    };
+  }, [article]);
+
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('theme', next);
+    } catch {
+      /* ignore */
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', next === 'light' ? '#ffffff' : '#171717');
+  };
+
+  const refreshHealth = async () => {
+    const r = await fetch('/api/health');
+    if (r.ok) setHealth(await r.json());
+  };
+
+  const refreshSettings = async () => {
+    const r = await fetch('/api/settings');
+    if (r.ok) {
+      const s: PublicSettings = await r.json();
+      setPublicSettings(s);
+      setSettingsForm({
+        api_key: s.api_key_masked || '',
+        base_url: s.base_url,
+        text_model: s.text_model,
+        vision_model: s.vision_model,
+        asr_model: s.asr_model,
+        cookies_from_browser: s.cookies_from_browser,
+        bilibili_cookie: s.bilibili_cookie_configured ? '••••••••' : '',
+        nailong_share_dir: s.nailong_share_dir,
+      });
+    }
+  };
+
+  const refreshJobs = async () => {
+    const r = await fetch('/api/jobs');
+    if (r.ok) setJobs(await r.json());
+  };
+
+  const refreshActiveJob = async (jobId: string) => {
+    const r = await fetch(`/api/jobs/${jobId}`);
+    if (!r.ok) return;
+    const detail: JobDetail = await r.json();
+    setActiveJob(detail);
+    setJobs((prev) => prev.map((j) => (j.id === detail.id ? detail : j)));
+
+    if (detail.status === 'failed') {
+      setShowPipelinePanel(true);
+    }
+    if (detail.status === 'waiting_review') {
+      setReviewMode(true);
+    }
+
+    const ar = await fetch(`/api/jobs/${jobId}/article`);
+    if (ar.ok) {
+      const art: ArticlePayload = await ar.json();
+      setArticle(art);
+      setSlots(art.sections.flatMap((s) => s.slots));
+      setPubDesc((prev) => prev || art.description || '');
+      setPubTags((prev) => prev || (art.suggested_tags ?? []).join(', '));
+    } else {
+      setArticle(null);
+      setSlots([]);
+    }
+  };
+
+  useEffect(() => {
+    refreshHealth();
+    refreshSettings();
+    refreshJobs();
+  }, []);
+
+  useEffect(() => {
+    if (!activeJobId) {
+      if (esRef.current) {
+        esRef.current.close();
+        esRef.current = null;
+      }
+      return;
+    }
+
+    setLogs([]);
+    setArticle(null);
+    setSlots([]);
+    setReviewMode(false);
+    setHasUnsavedFrameEdits(false);
+    setOpenPickerSlot(null);
+    setPubMsg(null);
+    setPubSlug('');
+    setPubDesc('');
+    setPubTags('');
+    setShowPipelinePanel(false);
+    setShowVerifyPanel(false);
+    setShowPublishPanel(false);
+    refreshActiveJob(activeJobId);
+
+    if (esRef.current) esRef.current.close();
+    const es = new EventSource(`/api/jobs/${activeJobId}/events`);
+    esRef.current = es;
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'log' && msg.message) {
+          setLogs((prev) => [...prev.slice(-160), msg.message]);
+        } else if (msg.type === 'step' || msg.type === 'status' || msg.type === 'error') {
+          if (msg.message) {
+            setLogs((prev) => [...prev.slice(-160), `[${msg.type}] ${msg.message}`]);
+          }
+          refreshActiveJob(activeJobId);
+        }
+      } catch {
+        /* keepalive */
+      }
+    };
+    return () => es.close();
+  }, [activeJobId]);
+
+  const handleCreateJob = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!urlInput.trim()) return;
+    setSubmitting(true);
+    try {
+      const r = await fetch('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: urlInput.trim(),
+          mode: outputMode,
+          pause_for_review: pauseForReview,
+          max_figures: maxFigures,
+        }),
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({ detail: r.statusText }));
+        alert(err.detail || '创建任务失败');
+        return;
+      }
+      const created: JobDetail = await r.json();
+      setUrlInput('');
+      await refreshJobs();
+      navigateJob(created.id);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRetryStep = async (stepName: string) => {
+    if (!activeJob) return;
+    const r = await fetch(`/api/jobs/${activeJob.id}/steps/${stepName}/retry`, { method: 'POST' });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({ detail: '重试失败' }));
+      alert(err.detail);
+      return;
+    }
+    refreshActiveJob(activeJob.id);
+  };
+
+  const updateSlotLocal = (slotId: string, patch: Partial<FrameSlot>) => {
+    setHasUnsavedFrameEdits(true);
+    setSlots((prev) => prev.map((s) => (s.slot_id === slotId ? { ...s, ...patch } : s)));
+  };
+
+  const handleConfirmReview = async () => {
+    if (!activeJob) return;
+    setConfirming(true);
+    try {
+      const r = await fetch(`/api/jobs/${activeJob.id}/frames/confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          selections: slots.map((s) => ({
+            slot_id: s.slot_id,
+            selected_filename: s.selected_filename,
+            caption: s.caption,
+            included: s.included,
+          })),
+        }),
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({ detail: '重新编译失败' }));
+        alert(err.detail);
+        return;
+      }
+      setHasUnsavedFrameEdits(false);
+      setOpenPickerSlot(null);
+      refreshActiveJob(activeJob.id);
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const handlePublish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeJob || !pubSlug.trim() || !pubDesc.trim()) return;
+    setPublishing(true);
+    setPubMsg(null);
+    try {
+      const r = await fetch(`/api/jobs/${activeJob.id}/publish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: pubSlug.trim(),
+          description: pubDesc.trim(),
+          tags: pubTags
+            .split(/[,，]/)
+            .map((t) => t.trim())
+            .filter(Boolean),
+          rebuild_mcp_index: true,
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        alert(data.detail || '发布失败');
+        return;
+      }
+      setPubMsg(
+        `已写入 ${data.note_path}（资源 ${data.copied_assets?.length ?? 0} 个 · Hybrid MCP 索引重建：${data.mcp_rebuilt ? '成功' : '跳过'}）`,
+      );
+      refreshActiveJob(activeJob.id);
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleCopyMarkdown = async () => {
+    if (!article) return;
+    const md = buildCopyableMarkdown(article, slotMap);
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopiedMd(true);
+      setTimeout(() => setCopiedMd(false), 1800);
+    } catch {
+      alert('复制失败，请手动复制');
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    try {
+      const r = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settingsForm),
+      });
+      if (!r.ok) {
+        alert('保存配置失败');
+        return;
+      }
+      await refreshSettings();
+      await refreshHealth();
+      setSettingsOpen(false);
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const filteredJobs = jobs.filter((j) => {
+    if (feedFilter === 'ready') return j.status === 'ready' || j.status === 'published';
+    if (feedFilter === 'published') return j.status === 'published';
+    return true;
+  });
+
+  const slotMap = new Map(slots.map((s) => [s.slot_id, s]));
+  const doneStepCount = activeJob ? activeJob.steps.filter((s) => s.status === 'done').length : 0;
+  const progressPct = activeJob
+    ? Math.max(8, Math.round((doneStepCount / STEP_ORDER.length) * 100))
+    : 0;
+
+  return (
+    <div>
+      <header className="site-header">
+        <div className="brand-group">
+          <button type="button" className="brand" onClick={navigateHome}>
+            Nailong Publisher
+          </button>
+          <span className="brand-sub">留下值得重读的内容</span>
+        </div>
+
+        <nav className="header-actions" aria-label="主导航">
+          <button
+            type="button"
+            className="header-pill-btn"
+            onClick={() => {
+              refreshSettings();
+              refreshHealth();
+              setSettingsOpen(true);
+            }}
+          >
+            <span
+              className="dot"
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: '50%',
+                background:
+                  health && Object.values(health.toolchain).every((t) => t.available)
+                    ? 'var(--ok)'
+                    : 'var(--accent)',
+              }}
+            />
+            <span>设置与环境</span>
+          </button>
+
+          <a
+            className="header-pill-btn"
+            href="https://nailong-share.vercel.app/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            <span>Nailong Share ↗</span>
+          </a>
+
+          <button
+            type="button"
+            className="icon-button"
+            onClick={toggleTheme}
+            title={theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
+            aria-label="切换配色"
+          >
+            {theme === 'dark' ? (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+            )}
+          </button>
+        </nav>
+      </header>
+
+      {/* VIEW 1: HOME — Centered Single-Column Studio */}
+      {!activeJobId ? (
+        <main className="home-main">
+          <div className="editorial-column">
+            <section className="composer-hero">
+              <h1>把值得重读的视频，沉淀为精读 PDF</h1>
+              <p>粘贴 Bilibili 或 YouTube 链接，选择成稿风格，全自动产出带核验配图的文章与 PDF。</p>
+
+              <form onSubmit={handleCreateJob}>
+                <div className="url-bar">
+                  <input
+                    ref={urlInputRef}
+                    type="text"
+                    placeholder="粘贴 B 站 BV 号 / 链接，或 YouTube 链接…"
+                    value={urlInput}
+                    onChange={(e) => setUrlInput(e.target.value)}
+                  />
+                  <span className="kbd-hint" title="按 / 快速聚焦">
+                    /
+                  </span>
+                  <button className="pill-primary" type="submit" disabled={submitting}>
+                    {submitting ? '启动中…' : '生成 PDF'}
+                  </button>
+                </div>
+
+                <div className="mode-selector" role="radiogroup" aria-label="成稿风格">
+                  <button
+                    type="button"
+                    className={`mode-option ${outputMode === 'illustrated_transcript' ? 'active' : ''}`}
+                    onClick={() => setOutputMode('illustrated_transcript')}
+                  >
+                    <div className="mode-option-title">
+                      <span>图文精读</span>
+                      <span className="mode-pill">保留原序</span>
+                    </div>
+                    <div className="mode-option-desc">
+                      沿原视频时间线轻整理字幕，保留例子、推导与纠错，配 VLM 核验同步画面。
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`mode-option ${outputMode === 'structured_notes' ? 'active' : ''}`}
+                    onClick={() => setOutputMode('structured_notes')}
+                  >
+                    <div className="mode-option-title">
+                      <span>结构化总结</span>
+                      <span className="mode-pill">课程讲义</span>
+                    </div>
+                    <div className="mode-option-desc">
+                      按知识逻辑重组提炼核心框架、要点提示框与关键配图，适合快速复习与系统掌握。
+                    </div>
+                  </button>
+                </div>
+              </form>
+
+              <div className="composer-meta-row">
+                <span>支持零登录自动转写 · 视觉选帧去重 · 一键同步至 Nailong Share</span>
+                <button
+                  type="button"
+                  className="text-toggle-btn"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                >
+                  {showAdvanced ? '收起选项' : '更多选项'}
+                </button>
+              </div>
+
+              {showAdvanced && (
+                <div className="advanced-options">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={pauseForReview}
+                      onChange={(e) => setPauseForReview(e.target.checked)}
+                    />
+                    编译 PDF 前暂停审校插图
+                  </label>
+                  <label>
+                    最大配图数
+                    <input
+                      type="number"
+                      min={1}
+                      max={16}
+                      value={maxFigures}
+                      onChange={(e) => setMaxFigures(Number(e.target.value) || 6)}
+                    />
+                  </label>
+                </div>
+              )}
+            </section>
+
+            <section className="feed-section">
+              <div className="feed-tabs">
+                <button
+                  type="button"
+                  className={`feed-tab ${feedFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => setFeedFilter('all')}
+                >
+                  全部生成 ({jobs.length})
+                </button>
+                <button
+                  type="button"
+                  className={`feed-tab ${feedFilter === 'ready' ? 'active' : ''}`}
+                  onClick={() => setFeedFilter('ready')}
+                >
+                  PDF 已就绪
+                </button>
+                <button
+                  type="button"
+                  className={`feed-tab ${feedFilter === 'published' ? 'active' : ''}`}
+                  onClick={() => setFeedFilter('published')}
+                >
+                  已发布到站点
+                </button>
+              </div>
+
+              {filteredJobs.length === 0 ? (
+                <p style={{ color: 'var(--faint)', fontSize: 14, padding: '36px 0' }}>
+                  还没有符合条件的记录。在上方粘贴一条视频链接即可开始。
+                </p>
+              ) : (
+                filteredJobs.map((job) => {
+                  const badge = STATUS_BADGE[job.status] ?? { label: job.status, cls: '' };
+                  return (
+                    <article key={job.id} className="note-card">
+                      <div className="card-author">
+                        <strong>{job.channel || job.platform}</strong>
+                        <span>·</span>
+                        <span>{job.publish_date || job.created_at.slice(0, 10)}</span>
+                        {job.duration_label && (
+                          <>
+                            <span>·</span>
+                            <span>{job.duration_label}</span>
+                          </>
+                        )}
+                        <span className="mode-pill">
+                          {MODE_LABELS[job.mode] ?? '图文精读'}
+                        </span>
+                      </div>
+
+                      <div
+                        className={`card-main ${job.cover_url ? '' : 'no-cover'}`}
+                        onClick={() => navigateJob(job.id)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') navigateJob(job.id);
+                        }}
+                      >
+                        <div className="card-copy">
+                          <h2>{job.title}</h2>
+                          <p className="card-description">
+                            {job.description ||
+                              (job.status === 'running'
+                                ? '正在执行多模态流水线，点击查看实时进度…'
+                                : '点击进入文章阅读页，浏览全文、核验配图或下载 PDF。')}
+                          </p>
+                        </div>
+                        {job.cover_url && (
+                          <div className="card-image">
+                            <img src={job.cover_url} alt={job.title} loading="lazy" />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="card-footer">
+                        <div className="card-tags">
+                          <span className={`status-chip ${badge.cls}`}>
+                            <span className="dot" />
+                            {badge.label}
+                          </span>
+                          {job.tags.slice(0, 3).map((t) => (
+                            <span key={t} className="card-tag-chip">
+                              {t}
+                            </span>
+                          ))}
+                        </div>
+
+                        <div className="card-actions">
+                          <button
+                            type="button"
+                            className="card-action-link"
+                            onClick={() => navigateJob(job.id)}
+                          >
+                            阅读 →
+                          </button>
+                          {job.pdf_url && (
+                            <a
+                              className="card-action-link"
+                              href={job.pdf_url}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              PDF ↗
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })
+              )}
+            </section>
+          </div>
+        </main>
+      ) : (
+        /* VIEW 2: DEDICATED READING & PROGRESSIVE-DISCLOSURE REVIEW PAGE */
+        <main className="reading-shell">
+          <button type="button" className="back-nav" onClick={navigateHome}>
+            ← 返回首页
+          </button>
+
+          {/* Linear-style Sleek Progress Banner while running (never blocks reading once draft is ready!) */}
+          {activeJob && (activeJob.status === 'running' || activeJob.status === 'pending') && (
+            <div className="live-progress-banner">
+              <div className="live-progress-top">
+                <span>
+                  正在执行：
+                  <strong>
+                    {STEP_LABELS[activeJob.current_step ?? 'probe'] ?? activeJob.current_step}
+                  </strong>{' '}
+                  （{doneStepCount}/{STEP_ORDER.length}）
+                  {logs.length > 0 && (
+                    <span style={{ color: 'var(--faint)', marginLeft: 8, fontSize: 12 }}>
+                      {logs[logs.length - 1].slice(0, 68)}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="text-toggle-btn"
+                  onClick={() => setShowPipelinePanel((v) => !v)}
+                >
+                  {showPipelinePanel ? '收起详情' : '查看详情'}
+                </button>
+              </div>
+              <div className="live-progress-track">
+                <div className="live-progress-fill" style={{ width: `${progressPct}%` }} />
+              </div>
+            </div>
+          )}
+
+          {/* Detailed Pipeline & Checkpoint Retry Panel (on demand or on failure) */}
+          {activeJob && (showPipelinePanel || activeJob.status === 'failed') && (
+            <section className="collapsible-panel">
+              <div className="stage-header" style={{ marginBottom: 10 }}>
+                <div>
+                  <strong style={{ fontSize: 15 }}>流水线状态与断点重跑</strong>
+                  <div className="stage-meta" style={{ marginTop: 4 }}>
+                    <span>
+                      {(activeJob.total_prompt_tokens + activeJob.total_completion_tokens).toLocaleString()} tokens
+                    </span>
+                    <span>·</span>
+                    <span>预估 ¥{activeJob.total_cost_cny.toFixed(4)}</span>
+                  </div>
+                </div>
+                <span className={`status-chip ${(STATUS_BADGE[activeJob.status] ?? {}).cls ?? ''}`}>
+                  <span className="dot" />
+                  {(STATUS_BADGE[activeJob.status] ?? { label: activeJob.status }).label}
+                </span>
+              </div>
+
+              <div className="stepper-grid">
+                {activeJob.steps.map((s) => (
+                  <div key={s.step_name} className={`step-card ${s.status}`}>
+                    <div className="step-title">{STEP_LABELS[s.step_name] ?? s.step_name}</div>
+                    <div className="step-sub">
+                      {s.status}
+                      {s.duration_ms > 0 ? ` · ${(s.duration_ms / 1000).toFixed(1)}s` : ''}
+                    </div>
+                    {s.cost_cny > 0 && <div className="step-sub">¥{s.cost_cny.toFixed(4)}</div>}
+                    {s.error_message && <div className="step-err">{s.error_message}</div>}
+                    {(s.status === 'failed' || s.status === 'done') && activeJob.status !== 'running' && (
+                      <button
+                        type="button"
+                        className="step-retry-btn"
+                        onClick={() => handleRetryStep(s.step_name)}
+                      >
+                        从此步重跑
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {logs.length > 0 && <div className="log-console">{logs.join('\n')}</div>}
+            </section>
+          )}
+
+          {/* Minimal Collapsible Tick-Rail Side TOC — 1:1 Match with Nailong Share SideToc.astro */}
+          {article && article.sections.length > 0 && (
+            <nav className="side-toc" aria-label="章节目录" tabIndex={0}>
+              <ol className="side-toc-list">
+                {article.sections.map((sec) => (
+                  <li key={sec.section_id}>
+                    <a
+                      href={`#${sec.section_id}`}
+                      className="side-toc-link"
+                      aria-current={activeTocId === sec.section_id ? 'location' : undefined}
+                      title={sec.heading}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        document
+                          .getElementById(sec.section_id)
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                    >
+                      <span>{sec.heading}</span>
+                    </a>
+                  </li>
+                ))}
+              </ol>
+            </nav>
+          )}
+
+          {/* WYSIWYG Editorial Article (Pure Reading Mode by default, toggle Review Mode on demand) */}
+          {activeJob && article && (
+            <article className="article-review" style={{ paddingTop: 4 }}>
+              <div className="article-tags">
+                <span className="article-tag-pill">
+                  {MODE_LABELS[activeJob.mode] ?? '图文精读'}
+                </span>
+                {article.suggested_tags.map((tag) => (
+                  <span key={tag} className="article-tag-pill">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+
+              <header className="article-header">
+                <h1>{article.title}</h1>
+                <p className="article-description">{article.description}</p>
+                <div className="article-byline">
+                  <strong>{article.meta.channel}</strong>
+                  <span>·</span>
+                  <span>{article.meta.publish_date}</span>
+                  <span>·</span>
+                  <span>{article.meta.duration_label}</span>
+                  <a
+                    className="source-pill"
+                    href={article.meta.url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    原视频 ↗
+                  </a>
+                </div>
+              </header>
+
+              <div className="article-toolbar">
+                <div className="article-toolbar-group">
+                  {activeJob.pdf_url && (
+                    <a
+                      className="pill-primary"
+                      href={activeJob.pdf_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      下载 PDF ↗
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    className="pill-secondary"
+                    onClick={() => setShowPublishPanel((v) => !v)}
+                  >
+                    {showPublishPanel ? '收起发布' : '发布到站点'}
+                  </button>
+                  <button type="button" className="pill-secondary" onClick={handleCopyMarkdown}>
+                    {copiedMd ? '✓ 已复制 Markdown' : '复制 Markdown'}
+                  </button>
+                </div>
+
+                <div className="article-toolbar-group">
+                  {slots.length > 0 && (
+                    <button
+                      type="button"
+                      className="pill-secondary"
+                      style={
+                        reviewMode
+                          ? { borderColor: 'var(--ink)', background: 'var(--surface)' }
+                          : undefined
+                      }
+                      onClick={() => setReviewMode((v) => !v)}
+                    >
+                      {reviewMode ? '退出审校' : '审校插图'}
+                    </button>
+                  )}
+                  {activeJob.verify_report && (
+                    <button
+                      type="button"
+                      className="pill-secondary"
+                      onClick={() => setShowVerifyPanel((v) => !v)}
+                    >
+                      {activeJob.verify_report.passed ? '✓ 质检' : '⚠ 质检'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="pill-secondary"
+                    onClick={() => setShowPipelinePanel((v) => !v)}
+                  >
+                    重跑
+                  </button>
+                </div>
+              </div>
+
+              {showVerifyPanel && activeJob.verify_report && (
+                <div className="collapsible-panel">
+                  <div className="verify-list">
+                    {activeJob.verify_report.checks.map((c) => (
+                      <div key={c.name} className="verify-item">
+                        <strong>
+                          {c.passed ? '✓ ' : '⚠ '}
+                          {c.name}
+                        </strong>
+                        <span>{c.detail}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {showPublishPanel && (
+                <form className="collapsible-panel" onSubmit={handlePublish}>
+                  <div className="field-grid">
+                    <input
+                      className="field-input"
+                      placeholder="文章 slug（小写英文短横线，如 xqc-vibe-coding）"
+                      value={pubSlug}
+                      onChange={(e) => setPubSlug(e.target.value)}
+                      required
+                    />
+                    <input
+                      className="field-input"
+                      placeholder="标签（逗号分隔，如 AI编程,产品思维）"
+                      value={pubTags}
+                      onChange={(e) => setPubTags(e.target.value)}
+                    />
+                  </div>
+                  <input
+                    className="field-input"
+                    style={{ marginBottom: 12 }}
+                    placeholder="一句话简介（用于首页卡片与 MCP 摘要）"
+                    value={pubDesc}
+                    onChange={(e) => setPubDesc(e.target.value)}
+                    required
+                  />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                    <button className="pill-primary" type="submit" disabled={publishing}>
+                      {publishing ? '写入并重建 MCP 索引中…' : '一键发布并刷新 Hybrid MCP'}
+                    </button>
+                    {pubMsg && <span style={{ fontSize: 12.5, color: 'var(--ok)' }}>{pubMsg}</span>}
+                  </div>
+                </form>
+              )}
+
+              {article.cover_url && (
+                <div className="article-cover">
+                  <img src={article.cover_url} alt={article.title} />
+                </div>
+              )}
+
+              <div className="prose">
+                {article.sections.map((sec) => {
+                  const secSlots = sec.slots
+                    .map((s) => slotMap.get(s.slot_id) ?? s)
+                    .filter(Boolean);
+                  const secDeepLink = buildTimestampUrl(
+                    article.meta.url,
+                    article.meta.platform,
+                    sec.start_sec,
+                  );
+
+                  return (
+                    <section key={sec.section_id} id={sec.section_id}>
+                      <h2>{sec.heading}</h2>
+                      <p className="source-note">
+                        <a
+                          className="timestamp-link"
+                          href={secDeepLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="跳转到原视频对应时间点"
+                        >
+                          视频时间：{sec.time_range} ↗
+                        </a>
+                      </p>
+
+                      {sec.paragraphs.map((para, pIdx) => (
+                        <React.Fragment key={pIdx}>
+                          <p>{renderInlineProse(para)}</p>
+
+                          {pIdx === 0 &&
+                            secSlots.map((slot) => {
+                              const selectedCand = slot.candidates.find(
+                                (c) => c.filename === slot.selected_filename,
+                              );
+                              const isPickerOpen = openPickerSlot === slot.slot_id;
+                              const frameDeepLink = buildTimestampUrl(
+                                article.meta.url,
+                                article.meta.platform,
+                                selectedCand?.frame_ts ?? slot.start_sec,
+                              );
+
+                              // Pure Reading Mode: completely hide VLM-skipped slots unless user enters Review Mode
+                              if (!slot.included && !reviewMode && !isPickerOpen) {
+                                return null;
+                              }
+
+                              if (!slot.included && !isPickerOpen) {
+                                return (
+                                  <div key={slot.slot_id} className="excluded-slot-banner">
+                                    <span>
+                                      已跳过配图 [{slot.slot_id}]（未编入 PDF
+                                      {selectedCand && selectedCand.vlm_score > 0
+                                        ? ` · VLM ${selectedCand.vlm_score.toFixed(1)}/10`
+                                        : ''}
+                                      {selectedCand?.vlm_reason
+                                        ? `：${selectedCand.vlm_reason}`
+                                        : ''}
+                                      ）
+                                    </span>
+                                    <div className="figure-review-actions">
+                                      <button
+                                        type="button"
+                                        className="figure-chip-btn"
+                                        onClick={() => setOpenPickerSlot(slot.slot_id)}
+                                      >
+                                        预览候选帧
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="figure-chip-btn"
+                                        onClick={() =>
+                                          updateSlotLocal(slot.slot_id, { included: true })
+                                        }
+                                      >
+                                        恢复此图
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <figure key={slot.slot_id} className="prose-figure">
+                                  <div className="prose-figure-wrap">
+                                    {selectedCand && (
+                                      <img
+                                        className="prose-figure-img"
+                                        src={selectedCand.image_url}
+                                        alt={slot.caption}
+                                      />
+                                    )}
+                                    {!reviewMode && !isPickerOpen && (
+                                      <button
+                                        type="button"
+                                        className="figure-hover-pill"
+                                        onClick={() => {
+                                          setReviewMode(true);
+                                          setOpenPickerSlot(slot.slot_id);
+                                        }}
+                                      >
+                                        换帧 / 编辑
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {reviewMode || isPickerOpen ? (
+                                    <>
+                                      <textarea
+                                        className="prose-caption-input"
+                                        rows={2}
+                                        value={slot.caption}
+                                        onChange={(e) =>
+                                          updateSlotLocal(slot.slot_id, { caption: e.target.value })
+                                        }
+                                        title="点击可直接修改图注"
+                                      />
+                                      <div className="figure-review-bar">
+                                        <span>
+                                          {!slot.included ? '【当前未编入 PDF】' : ''}
+                                          <a
+                                            className="timestamp-link"
+                                            href={frameDeepLink}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                          >
+                                            源帧 {selectedCand?.frame_label ?? '-'} ↗
+                                          </a>
+                                          {selectedCand && selectedCand.vlm_score > 0
+                                            ? ` · VLM ${selectedCand.vlm_score.toFixed(1)}/10`
+                                            : ''}
+                                          {selectedCand?.vlm_reason
+                                            ? `（${selectedCand.vlm_reason}）`
+                                            : ''}
+                                        </span>
+                                        <div className="figure-review-actions">
+                                          <button
+                                            type="button"
+                                            className="figure-chip-btn"
+                                            onClick={() =>
+                                              setOpenPickerSlot(isPickerOpen ? null : slot.slot_id)
+                                            }
+                                          >
+                                            {isPickerOpen
+                                              ? '收起候选帧'
+                                              : `换帧 (${slot.candidates.length}张)`}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="figure-chip-btn"
+                                            onClick={() =>
+                                              updateSlotLocal(slot.slot_id, {
+                                                included: !slot.included,
+                                              })
+                                            }
+                                          >
+                                            {slot.included ? '移除此图' : '恢复此图'}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <figcaption className="prose-caption-static">
+                                      {slot.caption}{' '}
+                                      <a
+                                        className="timestamp-link"
+                                        href={frameDeepLink}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        title="跳转到该帧对应的原视频时间"
+                                      >
+                                        [{selectedCand?.frame_label ?? '-'} ↗]
+                                      </a>
+                                    </figcaption>
+                                  )}
+
+                                  {isPickerOpen && (
+                                    <div className="cand-strip">
+                                      {slot.candidates.map((cand) => (
+                                        <button
+                                          key={cand.filename}
+                                          type="button"
+                                          className={`cand-btn ${cand.filename === slot.selected_filename ? 'active' : ''} ${cand.rejected ? 'rejected' : ''}`}
+                                          onClick={() =>
+                                            updateSlotLocal(slot.slot_id, {
+                                              selected_filename: cand.filename,
+                                              included: true,
+                                            })
+                                          }
+                                        >
+                                          <img src={cand.image_url} alt={cand.frame_label} />
+                                          <div style={{ marginTop: 3 }}>
+                                            {cand.frame_label}
+                                            {cand.vlm_score > 0 ? ` · ${cand.vlm_score.toFixed(1)}` : ''}
+                                            {cand.filename === slot.vlm_recommended_filename
+                                              ? ' ★'
+                                              : cand.rejected
+                                                ? ' ✕'
+                                                : ''}
+                                          </div>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </figure>
+                              );
+                            })}
+                        </React.Fragment>
+                      ))}
+
+                      {sec.editor_notes.map((note, nIdx) => (
+                        <blockquote key={nIdx}>
+                          <strong>
+                            {activeJob.mode === 'structured_notes' ? '核心要点：' : '编者注：'}
+                          </strong>
+                          {renderInlineProse(note)}
+                        </blockquote>
+                      ))}
+                    </section>
+                  );
+                })}
+              </div>
+
+              {(hasUnsavedFrameEdits || activeJob.status === 'waiting_review') && (
+                <div className="sticky-recompile-bar">
+                  <span>已调整文章插图或图注，重新编译即可同步更新 PDF 与发布资源。</span>
+                  <button
+                    type="button"
+                    className="pill-primary"
+                    disabled={confirming || activeJob.status === 'running'}
+                    onClick={handleConfirmReview}
+                  >
+                    {confirming ? '重新编译中…' : '应用修改并重编译 PDF'}
+                  </button>
+                </div>
+              )}
+            </article>
+          )}
+        </main>
+      )}
+
+      {settingsOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSettingsOpen(false);
+          }}
+        >
+          <form className="modal-dialog" onSubmit={handleSaveSettings}>
+            <header className="modal-header">
+              <div>
+                <h2>模型与本机配置（BYOK）</h2>
+                <p className="modal-subtitle">
+                  全部配置仅保存在本机 workspace/settings.json，不会上传云端。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setSettingsOpen(false)}
+                aria-label="关闭设置"
+              >
+                ✕
+              </button>
+            </header>
+
+            {health && (
+              <div className="modal-field">
+                <label>本机工具链检测</label>
+                <div className="env-pills">
+                  {Object.entries(health.toolchain).map(([k, v]) => (
+                    <span key={k} className={`env-pill ${v.available ? 'ok' : 'err'}`}>
+                      {k}: {v.available ? 'OK' : '未配置'}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="modal-field">
+              <label>API Key（阿里云百炼 / OpenAI 兼容）</label>
+              <input
+                className="field-input"
+                type="password"
+                placeholder={publicSettings?.api_key_configured ? '已配置（留空保持不变）' : 'sk-...'}
+                value={settingsForm.api_key}
+                onChange={(e) => setSettingsForm({ ...settingsForm, api_key: e.target.value })}
+              />
+            </div>
+
+            <div className="modal-field">
+              <label>API Base URL</label>
+              <input
+                className="field-input"
+                value={settingsForm.base_url}
+                onChange={(e) => setSettingsForm({ ...settingsForm, base_url: e.target.value })}
+              />
+            </div>
+
+            <div className="field-grid" style={{ marginTop: 14 }}>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--muted)', marginBottom: 6 }}>
+                  精读文本模型
+                </label>
+                <input
+                  className="field-input"
+                  value={settingsForm.text_model}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, text_model: e.target.value })}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--muted)', marginBottom: 6 }}>
+                  VLM 视觉审帧模型
+                </label>
+                <input
+                  className="field-input"
+                  value={settingsForm.vision_model}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, vision_model: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="modal-field">
+              <label>云端语音转写模型（零登录兜底）</label>
+              <input
+                className="field-input"
+                value={settingsForm.asr_model}
+                onChange={(e) => setSettingsForm({ ...settingsForm, asr_model: e.target.value })}
+              />
+              <p className="modal-hint">
+                无 CC 字幕时自动切入 60 秒音频切片 + 云端 ASR（默认千问 qwen3-asr-flash），无需 B 站登录态。
+              </p>
+            </div>
+
+            <div className="modal-field">
+              <label>（可选）B 站 Cookie 或本机浏览器登录态</label>
+              <div className="field-grid" style={{ marginBottom: 0 }}>
+                <select
+                  className="field-input"
+                  value={settingsForm.cookies_from_browser}
+                  onChange={(e) =>
+                    setSettingsForm({ ...settingsForm, cookies_from_browser: e.target.value })
+                  }
+                >
+                  <option value="">不读取浏览器（零登录模式）</option>
+                  <option value="edge">自动读取 Edge 登录态</option>
+                  <option value="chrome">自动读取 Chrome 登录态</option>
+                  <option value="firefox">自动读取 Firefox 登录态</option>
+                </select>
+                <input
+                  className="field-input"
+                  type="password"
+                  placeholder="或粘贴 SESSDATA / Cookie"
+                  value={settingsForm.bilibili_cookie}
+                  onChange={(e) =>
+                    setSettingsForm({ ...settingsForm, bilibili_cookie: e.target.value })
+                  }
+                />
+              </div>
+              <p className="modal-hint">
+                配置后可优先直拉 B 站免费 AI 字幕；不配置也能自动通过音频 + 云端 ASR 跑通全流程。
+              </p>
+            </div>
+
+            <div className="modal-field">
+              <label>Nailong Share 本地仓库路径（一人一站一键发布目标）</label>
+              <input
+                className="field-input"
+                value={settingsForm.nailong_share_dir}
+                onChange={(e) =>
+                  setSettingsForm({ ...settingsForm, nailong_share_dir: e.target.value })
+                }
+              />
+            </div>
+
+            <footer className="modal-footer">
+              <button
+                type="button"
+                className="pill-secondary"
+                onClick={() => setSettingsOpen(false)}
+              >
+                取消
+              </button>
+              <button type="submit" className="pill-primary" disabled={savingSettings}>
+                {savingSettings ? '保存中…' : '保存配置'}
+              </button>
+            </footer>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

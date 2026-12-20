@@ -1,0 +1,466 @@
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import html
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Callable
+
+import fitz  # PyMuPDF
+from PIL import Image
+
+from ..config import Settings, TEMPLATE_PATH
+from ..models import (
+    DraftArtifact,
+    FrameSlot,
+    MediaMetadata,
+    TranscriptArtifact,
+    VerifyCheckItem,
+    VerifyReport,
+)
+
+
+def _escape_latex(text: str) -> str:
+    replacements = [
+        ("\\", r"\textbackslash{}"),
+        ("&", r"\&"),
+        ("%", r"\%"),
+        ("$", r"\$"),
+        ("#", r"\#"),
+        ("_", r"\_"),
+        ("{", r"\{"),
+        ("}", r"\}"),
+        ("~", r"\textasciitilde{}"),
+        ("^", r"\textasciicircum{}"),
+    ]
+    out = text
+    for old, new in replacements:
+        out = out.replace(old, new)
+    return out
+
+
+def _render_inline_latex(text: str) -> str:
+    """Safely convert inline **bold** and `code` into LaTeX while escaping all other special chars."""
+    tokens = re.split(r"(\*\*[^*]+\*\*|`[^`]+`)", text)
+    parts: list[str] = []
+    for tok in tokens:
+        if not tok:
+            continue
+        if tok.startswith("**") and tok.endswith("**") and len(tok) > 4:
+            parts.append(r"\textbf{" + _escape_latex(tok[2:-2]) + "}")
+        elif tok.startswith("`") and tok.endswith("`") and len(tok) > 2:
+            parts.append(r"\texttt{" + _escape_latex(tok[1:-1]) + "}")
+        else:
+            parts.append(_escape_latex(tok))
+    return "".join(parts)
+
+
+def _replace_macro(template: str, macro_name: str, value: str) -> str:
+    pattern = re.compile(r"(\\newcommand\{\\" + re.escape(macro_name) + r"\})\{[^}]*\}")
+    return pattern.sub(lambda m: f"{m.group(1)}{{{value}}}", template, count=1)
+
+
+def _render_latex_source(
+    meta: MediaMetadata,
+    transcript: TranscriptArtifact,
+    draft: DraftArtifact,
+    slots: list[FrameSlot],
+    out_dir: Path,
+) -> Path:
+    template = TEMPLATE_PATH.read_text(encoding="utf-8")
+    template = _replace_macro(template, "notetitle", _escape_latex(draft.title))
+    template = _replace_macro(template, "noteauthors", _escape_latex("Nailong Publisher"))
+    template = _replace_macro(template, "videochannel", _escape_latex(meta.channel))
+    template = _replace_macro(template, "videopublishdate", _escape_latex(meta.publish_date))
+    template = _replace_macro(template, "videoduration", _escape_latex(meta.duration_label))
+    template = _replace_macro(template, "videourl", meta.url.replace("%", r"\%").replace("#", r"\#"))
+    template = _replace_macro(template, "subtitlesource", _escape_latex(transcript.source))
+
+    cover_rel = ""
+    if meta.cover_path and (out_dir / "cover.jpg").is_file():
+        cover_rel = "cover.jpg"
+    template = _replace_macro(template, "videocoverpath", cover_rel)
+
+    slot_by_sec: dict[str, list[FrameSlot]] = {}
+    for s in slots:
+        if s.included and s.selected_filename:
+            slot_by_sec.setdefault(s.section_id, []).append(s)
+
+    body_lines: list[str] = []
+    for sec in draft.sections:
+        body_lines.append(f"\\section{{{_escape_latex(sec.heading)}}}")
+        body_lines.append(f"\\sourcetime{{{_escape_latex(sec.time_range)}}}")
+        body_lines.append("")
+
+        sec_slots = slot_by_sec.get(sec.section_id, [])
+        for p_idx, para in enumerate(sec.paragraphs):
+            body_lines.append(_render_inline_latex(para))
+            body_lines.append("")
+            if p_idx == 0 and sec_slots:
+                for slot in sec_slots:
+                    img_rel = f"figures/{slot.slot_id}.jpg"
+                    cand = next(
+                        (c for c in slot.candidates if c.filename == slot.selected_filename),
+                        None,
+                    )
+                    frame_ts = cand.frame_label if cand else slot.time_range.split("--")[0]
+                    caption_full = f"{slot.caption}。源帧：{frame_ts}；讲解区间：{slot.time_range}。"
+                    body_lines.extend(
+                        [
+                            r"\begin{figure}[H]",
+                            r"\centering",
+                            f"\\includegraphics[width=0.92\\textwidth]{{{img_rel}}}",
+                            f"\\caption{{{_escape_latex(caption_full)}}}",
+                            r"\end{figure}",
+                            "",
+                        ]
+                    )
+
+        for note in sec.editor_notes:
+            body_lines.extend(
+                [
+                    r"\begin{editornote}",
+                    _render_inline_latex(note),
+                    r"\end{editornote}",
+                    "",
+                ]
+            )
+
+    marker_start = "%% --- 正文内容开始 --- %%"
+    marker_end = "%% --- 正文内容结束 --- %%"
+    if marker_start in template and marker_end in template:
+        head = template.split(marker_start, 1)[0]
+        tail = template.split(marker_end, 1)[1]
+        tex_content = f"{head}{marker_start}\n\n" + "\n".join(body_lines) + f"\n{marker_end}{tail}"
+    else:
+        tex_content = template.replace(r"\end{document}", "\n".join(body_lines) + "\n\\end{document}")
+
+    tex_path = out_dir / "note.tex"
+    tex_path.write_text(tex_content, encoding="utf-8")
+    return tex_path
+
+
+def _render_website_markdown(
+    meta: MediaMetadata,
+    draft: DraftArtifact,
+    slots: list[FrameSlot],
+    out_dir: Path,
+    *,
+    slug: str = "preview-slug",
+    description: str | None = None,
+    tags: list[str] | None = None,
+    date_str: str | None = None,
+) -> str:
+    slot_by_sec: dict[str, list[FrameSlot]] = {}
+    for s in slots:
+        if s.included and s.selected_filename:
+            slot_by_sec.setdefault(s.section_id, []).append(s)
+
+    fm_data = {
+        "title": draft.title,
+        "description": (description or draft.description).strip(),
+        "date": date_str or dt.date.today().isoformat(),
+        "author": meta.channel,
+        "source": meta.url,
+        "duration": meta.duration_label,
+        "tags": tags if tags is not None else draft.suggested_tags,
+        "cover": f"/media/{slug}/cover.jpg",
+        "pdf": f"/media/{slug}/note.pdf",
+    }
+    frontmatter = "\n".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in fm_data.items())
+
+    md_lines: list[str] = [f"---\n{frontmatter}\n---\n"]
+    for sec in draft.sections:
+        md_lines.append(f"## {sec.heading}\n")
+        md_lines.append(f'<p class="source-note">视频时间：{html.escape(sec.time_range)}</p>\n')
+        sec_slots = slot_by_sec.get(sec.section_id, [])
+
+        for p_idx, para in enumerate(sec.paragraphs):
+            md_lines.append(f"{para}\n")
+            if p_idx == 0 and sec_slots:
+                for slot in sec_slots:
+                    fig_file = out_dir / "figures" / f"{slot.slot_id}.jpg"
+                    w, h = 1280, 720
+                    if fig_file.is_file():
+                        with Image.open(fig_file) as im:
+                            w, h = im.size
+                    cand = next(
+                        (c for c in slot.candidates if c.filename == slot.selected_filename),
+                        None,
+                    )
+                    frame_ts = cand.frame_label if cand else slot.time_range.split("--")[0]
+                    caption_full = f"{slot.caption}（源帧 {frame_ts}；讲解区间 {slot.time_range}）"
+                    img_src = f"/media/{slug}/{slot.slot_id}.jpg"
+                    md_lines.append(
+                        "<figure>\n"
+                        f'<img src="{img_src}" alt="{html.escape(caption_full, quote=True)}" loading="lazy" decoding="async" width="{w}" height="{h}" />\n'
+                        f"<figcaption>{html.escape(caption_full)}</figcaption>\n"
+                        "</figure>\n"
+                    )
+
+        for note in sec.editor_notes:
+            md_lines.append(f"> **编者注**：{note}\n")
+
+    return "\n".join(md_lines)
+
+
+def _compile_pdf(tex_path: Path, log: Callable[[str], None]) -> Path | None:
+    engine = shutil.which("xelatex")
+    if not engine:
+        log("[render] xelatex not found on PATH; skipping PDF compilation.")
+        return None
+
+    for run_no in (1, 2):
+        log(f"[render] Compiling LaTeX pass {run_no}/2 via xelatex...")
+        res = subprocess.run(
+            [engine, "-interaction=nonstopmode", "-halt-on-error", tex_path.name],
+            cwd=str(tex_path.parent),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if res.returncode != 0:
+            tail = (res.stdout or res.stderr)[-1200:]
+            raise RuntimeError(f"XeLaTeX 编译失败 (pass {run_no}):\n{tail}")
+
+    pdf_path = tex_path.with_suffix(".pdf")
+    return pdf_path if pdf_path.is_file() else None
+
+
+def _run_verify_checks(
+    meta: MediaMetadata,
+    transcript: TranscriptArtifact,
+    draft: DraftArtifact,
+    slots: list[FrameSlot],
+    out_dir: Path,
+    pdf_path: Path | None,
+) -> VerifyReport:
+    checks: list[VerifyCheckItem] = []
+
+    # 1. Transcript time-range coverage & fidelity check (prevent over-compressed summaries)
+    cue_span = 0.0
+    if transcript.cues:
+        cue_span = max(transcript.cues[-1].end_sec - transcript.cues[0].start_sec, 1.0)
+    covered_sec = sum(max(0.0, s.end_sec - s.start_sec) for s in draft.sections)
+    coverage_pct = min(100.0, round((covered_sec / cue_span) * 100.0, 1)) if cue_span > 0 else 0.0
+    raw_chars = sum(len(c.text) for c in transcript.cues)
+    edited_chars = sum(len(p) for s in draft.sections for p in s.paragraphs)
+    retention_pct = round((edited_chars / max(raw_chars, 1)) * 100.0, 1) if raw_chars > 0 else 100.0
+    checks.append(
+        VerifyCheckItem(
+            name="时间轴覆盖率与信息保真度",
+            passed=coverage_pct >= 75.0 and retention_pct >= 25.0,
+            detail=f"时间覆盖 {coverage_pct}%（目标 >= 75%），正文信息保留率 {retention_pct}%（{edited_chars}/{raw_chars} 字，防过度压缩）",
+        )
+    )
+
+    # 2. Image & cover asset existence + resolution check
+    included_slots = [s for s in slots if s.included and s.selected_filename]
+    missing_imgs = []
+    low_res_imgs = []
+    for s in included_slots:
+        p = out_dir / "figures" / f"{s.slot_id}.jpg"
+        if not p.is_file():
+            missing_imgs.append(s.slot_id)
+        else:
+            with Image.open(p) as im:
+                if im.width < 480:
+                    low_res_imgs.append(f"{s.slot_id}({im.width}px)")
+
+    checks.append(
+        VerifyCheckItem(
+            name="配图资产完整性",
+            passed=len(missing_imgs) == 0 and len(low_res_imgs) == 0,
+            detail=(
+                f"全部 {len(included_slots)} 张配图文件存在且清晰度达标"
+                if not missing_imgs and not low_res_imgs
+                else f"缺失={missing_imgs}, 低分辨率={low_res_imgs}"
+            ),
+        )
+    )
+
+    # 3. PDF page & blank-page check via PyMuPDF
+    pdf_pages = 0
+    empty_pages = 0
+    if pdf_path and pdf_path.is_file():
+        with fitz.open(str(pdf_path)) as doc:
+            pdf_pages = len(doc)
+            for idx, page in enumerate(doc):
+                txt = (page.get_text("text") or "").strip()
+                imgs = page.get_images()
+                if len(txt) < 12 and len(imgs) == 0:
+                    empty_pages += 1
+                # Render first 2 pages preview thumbnails for quick spot-check
+                if idx < 2:
+                    pix = page.get_pixmap(matrix=fitz.Matrix(1.2, 1.2))
+                    pix.save(str(out_dir / f"pdf_preview_p{idx + 1}.png"))
+
+        checks.append(
+            VerifyCheckItem(
+                name="PDF 编译与空白页校验",
+                passed=pdf_pages >= 2 and empty_pages == 0,
+                detail=f"共生成 {pdf_pages} 页 PDF，空白页 {empty_pages} 页",
+            )
+        )
+    else:
+        checks.append(
+            VerifyCheckItem(
+                name="PDF 编译与空白页校验",
+                passed=False,
+                detail="未生成 PDF 文件（请检查本机 xelatex 环境）",
+            )
+        )
+
+    # 4. VLM filtering & Human-in-the-loop override telemetry
+    total_cands = sum(len(s.candidates) for s in slots)
+    vlm_rejected = sum(1 for s in slots for c in s.candidates if c.rejected)
+    human_overridden = sum(
+        1
+        for s in slots
+        if (s.selected_filename != s.vlm_recommended_filename) or (not s.included)
+    )
+    checks.append(
+        VerifyCheckItem(
+            name="VLM 选帧与人工复核统计",
+            passed=True,
+            detail=(
+                f"共抽帧 {total_cands} 张，VLM 过滤劣质帧 {vlm_rejected} 张，"
+                f"人工调整/剔除 {human_overridden}/{len(slots)} 个插图位"
+            ),
+        )
+    )
+
+    return VerifyReport(
+        passed=all(c.passed for c in checks),
+        transcript_coverage_pct=coverage_pct,
+        total_figures_requested=len(slots),
+        total_candidates_extracted=total_cands,
+        vlm_rejected_candidates=vlm_rejected,
+        human_overridden_slots=human_overridden,
+        final_figures_included=len(included_slots),
+        pdf_pages=pdf_pages,
+        empty_pdf_pages=empty_pages,
+        checks=checks,
+    )
+
+
+async def run_render_and_verify(
+    meta: MediaMetadata,
+    transcript: TranscriptArtifact,
+    draft: DraftArtifact,
+    slots: list[FrameSlot],
+    job_dir: Path,
+    log: Callable[[str], None],
+) -> VerifyReport:
+    out_dir = job_dir / "06_output"
+    fig_dir = out_dir / "figures"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fig_dir.mkdir(parents=True, exist_ok=True)
+
+    # Copy cover and selected full-res frames into 06_output
+    if meta.cover_path:
+        src_cover = job_dir / meta.cover_path
+        if src_cover.is_file():
+            shutil.copy2(src_cover, out_dir / "cover.jpg")
+
+    for slot in slots:
+        if slot.included and slot.selected_filename:
+            src_frame = job_dir / "frames" / slot.slot_id / slot.selected_filename
+            if src_frame.is_file():
+                shutil.copy2(src_frame, fig_dir / f"{slot.slot_id}.jpg")
+
+    tex_path = await asyncio.to_thread(_render_latex_source, meta, transcript, draft, slots, out_dir)
+    md_preview = await asyncio.to_thread(_render_website_markdown, meta, draft, slots, out_dir)
+    (out_dir / "note.md").write_text(md_preview, encoding="utf-8")
+
+    pdf_path = await asyncio.to_thread(_compile_pdf, tex_path, log)
+    report = await asyncio.to_thread(
+        _run_verify_checks, meta, transcript, draft, slots, out_dir, pdf_path
+    )
+    (out_dir / "verify_report.json").write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    log(
+        f"[verify] Passed={report.passed} | Coverage={report.transcript_coverage_pct}% "
+        f"| PDF={report.pdf_pages}p | Figures={report.final_figures_included}/{report.total_figures_requested}"
+    )
+    return report
+
+
+def publish_job_to_nailong_share(
+    *,
+    job_dir: Path,
+    settings: Settings,
+    slug: str,
+    description: str,
+    tags: list[str],
+    date_str: str | None = None,
+    rebuild_mcp_index: bool = True,
+) -> dict[str, object]:
+    if not settings.nailong_share_dir or not settings.nailong_share_dir.is_dir():
+        raise RuntimeError("未找到目标 Nailong Share 仓库目录，请在 .env.local 配置 NAILONG_SHARE_DIR。")
+
+    share_dir = settings.nailong_share_dir
+    out_dir = job_dir / "06_output"
+    meta = MediaMetadata.model_validate_json((job_dir / "01_probe.json").read_text(encoding="utf-8"))
+    draft = DraftArtifact.model_validate_json((job_dir / "03_draft.json").read_text(encoding="utf-8"))
+    review_path = job_dir / "05_review.json"
+    frames_path = review_path if review_path.is_file() else (job_dir / "04_frames.json")
+    slots = [FrameSlot.model_validate(x) for x in json.loads(frames_path.read_text(encoding="utf-8"))]
+
+    media_target = share_dir / "public" / "media" / slug
+    media_target.mkdir(parents=True, exist_ok=True)
+    copied_assets: list[str] = []
+
+    if (out_dir / "cover.jpg").is_file():
+        shutil.copy2(out_dir / "cover.jpg", media_target / "cover.jpg")
+        copied_assets.append("cover.jpg")
+    if (out_dir / "note.pdf").is_file():
+        shutil.copy2(out_dir / "note.pdf", media_target / "note.pdf")
+        copied_assets.append("note.pdf")
+    for slot in slots:
+        if slot.included and slot.selected_filename:
+            fig_src = out_dir / "figures" / f"{slot.slot_id}.jpg"
+            if fig_src.is_file():
+                shutil.copy2(fig_src, media_target / f"{slot.slot_id}.jpg")
+                copied_assets.append(f"{slot.slot_id}.jpg")
+
+    md_text = _render_website_markdown(
+        meta,
+        draft,
+        slots,
+        out_dir,
+        slug=slug,
+        description=description,
+        tags=tags,
+        date_str=date_str,
+    )
+    note_target = share_dir / "src" / "content" / "notes" / f"{slug}.md"
+    note_target.parent.mkdir(parents=True, exist_ok=True)
+    note_target.write_text(md_text, encoding="utf-8")
+
+    mcp_rebuilt = False
+    mcp_output = ""
+    if rebuild_mcp_index and (share_dir / "scripts" / "build-mcp-index.mjs").is_file():
+        res = subprocess.run(
+            ["node", "scripts/build-mcp-index.mjs"],
+            cwd=str(share_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        mcp_rebuilt = res.returncode == 0
+        mcp_output = (res.stdout or res.stderr).strip()[-600:]
+
+    return {
+        "slug": slug,
+        "note_path": str(note_target),
+        "media_dir": str(media_target),
+        "copied_assets": copied_assets,
+        "mcp_rebuilt": mcp_rebuilt,
+        "mcp_output": mcp_output,
+    }

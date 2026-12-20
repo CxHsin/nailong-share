@@ -1,0 +1,2 @@
+# Exclude local authoring studio from Vercel static/serverless deployment
+studio/
