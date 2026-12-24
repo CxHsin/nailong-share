@@ -80,16 +80,28 @@ STRUCTURED_NOTES_SYSTEM_PROMPT = """你是一位资深技术与学术课程讲�
 }
 """
 
-GLOBAL_META_SYNTHESIS_PROMPT = """你是一位中文出版编辑。请根据整篇文章的标题、全部章节标题和各分段摘要，生成一段**完整、优雅、无截断的全文导读简介**，以及 3~5 个最精准的中文主题标签。
+GLOBAL_META_SYNTHESIS_PROMPT = """你是一位中文出版编辑。请根据整篇文章的标题、全部章节标题和各分段摘要，生成一段**完整、优雅、无截断的全文导读简介**、3~5 个最精准的中文主题标签，以及一个语义清晰的小写英文短横线 URL 路径标识（slug）。
 
 要求：
 1. `description` 控制在 55~110 个中文字符之间，必须语义完整、标点闭合（以句号结尾），绝不使用“本段…”、“本文主要…”等生硬套话，而是直接点明全篇的核心观点与价值。
 2. `tags` 为 3~5 个精炼标签（中文优先，必要时可用 AI / React / Agent 等通用简称）。
+3. `suggested_slug` 为 2~5 个小写英文单词用短横线 `-` 连接的 URL 标识（仅允许 `a-z`、`0-9`、`-`，例如 `cs-career-employment-map`、`software-factory`、`deepseek-super-agent`）。
 
 严格输出 JSON：
 {
   "description": "完整的一两句中文全文简介。",
-  "tags": ["标签1", "标签2", "标签3"]
+  "tags": ["标签1", "标签2", "标签3"],
+  "suggested_slug": "english-kebab-slug"
+}
+"""
+
+SLUG_SUGGEST_PROMPT = """请根据给定的文章标题、简介与标签，生成一个语义精准、简洁优雅的英文 URL 路径标识（slug）。
+要求：
+1. 仅使用小写英文字母、数字和短横线 `-`，由 2~5 个核心英文词组成（例如 `cs-employment-map`、`software-factory`、`ai-era-learning-guide`）。
+2. 严禁包含中文、空格、下划线或多余虚词。
+严格输出 JSON：
+{
+  "slug": "english-kebab-slug"
 }
 """
 

@@ -159,6 +159,7 @@ export interface ArticlePayload {
   cover_url: string | null;
   title: string;
   description: string;
+  suggested_slug?: string;
   suggested_tags: string[];
   sections: ArticleSection[];
 }

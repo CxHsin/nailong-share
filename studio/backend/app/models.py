@@ -85,6 +85,7 @@ class DraftArtifact(BaseModel):
     title: str
     description: str
     mode: str = "illustrated_transcript"
+    suggested_slug: str = ""
     suggested_tags: list[str] = Field(default_factory=list)
     sections: list[DraftSection] = Field(default_factory=list)
     language_drift_repaired_chunks: int = 0

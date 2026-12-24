@@ -135,6 +135,19 @@ def _clamp_time_range(
     return round(s, 2), round(e, 2)
 
 
+def normalize_slug(raw: str) -> str:
+    """Normalize arbitrary text into a clean lowercase kebab-case URL slug."""
+    s = (raw or "").strip().lower()
+    s = re.sub(r"[\s_]+", "-", s)
+    s = re.sub(r"[^a-z0-9-]+", "-", s)
+    s = re.sub(r"-{2,}", "-", s).strip("-")
+    # Keep slugs concise (at most 56 chars on word boundary)
+    if len(s) > 56:
+        parts = s[:56].rsplit("-", 1)
+        s = parts[0] if len(parts[0]) >= 8 else s[:56].rstrip("-")
+    return s
+
+
 def _trim_to_sentence(text: str, max_len: int = 130) -> str:
     """Trim cleanly on sentence punctuation; never cut mid-clause or leave unclosed brackets."""
     clean = re.sub(r"\s+", " ", text).strip()
@@ -597,40 +610,51 @@ async def run_edit(
         except Exception as exc:
             log(f"[edit] Outline consolidation skipped ({exc}); keeping original sections.")
 
-    # Global synthesis pass for clean, complete, non-truncated description & deduplicated tags
+    # Global synthesis pass for clean, complete, non-truncated description, deduplicated tags & URL slug
     final_description = _trim_to_sentence(descriptions[0]) if descriptions else f"围绕《{meta.title}》整理的精读笔记。"
     final_tags = tags_seen[:5]
+    final_slug = normalize_slug(meta.title)
 
-    if len(chunks) > 1 or len(final_description) > 115 or final_description.startswith("本段"):
-        try:
-            outline_str = "\n".join(f"- {s.heading} ({s.time_range})" for s in all_sections)
-            synth_prompt = (
-                f"文章标题：{meta.title}\n"
-                f"作者：{meta.channel}\n"
-                f"全部章节目录：\n{outline_str}\n\n"
-                f"各分段摘要：\n" + "\n".join(f"- {d}" for d in descriptions)
-            )
-            synth_out, synth_usage = await llm_client.chat_json(
-                system_prompt=GLOBAL_META_SYNTHESIS_PROMPT,
-                user_content=synth_prompt,
-                model=text_model,
-                temperature=0.2,
-            )
-            usage_acc.add(synth_usage)
-            if synth_out.get("description"):
-                final_description = _trim_to_sentence(str(synth_out["description"]), max_len=140)
-            if synth_out.get("tags"):
-                cleaned_tags = [str(t).strip() for t in synth_out["tags"] if str(t).strip()]
-                if cleaned_tags:
-                    final_tags = cleaned_tags[:5]
-            log(f"[edit] Global description & tags synthesized cleanly ({len(final_description)} chars).")
-        except Exception as exc:
-            log(f"[edit] Global meta synthesis skipped ({exc}); using clean sentence-trimmed summary.")
+    try:
+        outline_str = "\n".join(f"- {s.heading} ({s.time_range})" for s in all_sections)
+        synth_prompt = (
+            f"文章标题：{meta.title}\n"
+            f"作者：{meta.channel}\n"
+            f"全部章节目录：\n{outline_str}\n\n"
+            f"各分段摘要：\n" + "\n".join(f"- {d}" for d in descriptions)
+        )
+        synth_out, synth_usage = await llm_client.chat_json(
+            system_prompt=GLOBAL_META_SYNTHESIS_PROMPT,
+            user_content=synth_prompt,
+            model=text_model,
+            temperature=0.2,
+        )
+        usage_acc.add(synth_usage)
+        if synth_out.get("description"):
+            final_description = _trim_to_sentence(str(synth_out["description"]), max_len=140)
+        if synth_out.get("tags"):
+            cleaned_tags = [str(t).strip() for t in synth_out["tags"] if str(t).strip()]
+            if cleaned_tags:
+                final_tags = cleaned_tags[:5]
+        if synth_out.get("suggested_slug"):
+            cand_slug = normalize_slug(str(synth_out["suggested_slug"]))
+            if cand_slug:
+                final_slug = cand_slug
+        log(
+            f"[edit] Global meta synthesized cleanly "
+            f"(desc={len(final_description)} chars, slug={final_slug or 'none'})."
+        )
+    except Exception as exc:
+        log(f"[edit] Global meta synthesis skipped ({exc}); using clean sentence-trimmed summary.")
+
+    if not final_slug:
+        final_slug = normalize_slug(meta.source_id) or "note"
 
     draft = DraftArtifact(
         title=meta.title,
         description=final_description,
         mode=mode,
+        suggested_slug=final_slug,
         suggested_tags=final_tags,
         sections=all_sections,
         language_drift_repaired_chunks=repaired_chunks,

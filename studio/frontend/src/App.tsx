@@ -166,6 +166,7 @@ export function App() {
   const [pubLiveUrl, setPubLiveUrl] = useState<string | null>(null);
   const [pubErr, setPubErr] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [suggestingSlug, setSuggestingSlug] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
   // Settings Modal state (Magpie-style 2-pane settings)
@@ -463,6 +464,7 @@ export function App() {
       const art: ArticlePayload = await ar.json();
       setArticle(art);
       setSlots(art.sections.flatMap((s) => s.slots));
+      setPubSlug((prev) => prev || detail.published_slug || art.suggested_slug || '');
       setPubDesc((prev) => prev || art.description || '');
       setPubTags((prev) => prev || (art.suggested_tags ?? []).join(', '));
     } else {
@@ -633,6 +635,23 @@ export function App() {
       refreshActiveJob(activeJob.id);
     } finally {
       setConfirming(false);
+    }
+  };
+
+  const handleSuggestSlug = async (jobId: string, force = false) => {
+    setSuggestingSlug(true);
+    try {
+      const r = await fetch(`/api/jobs/${jobId}/suggest-slug?force=${force ? 'true' : 'false'}`, {
+        method: 'POST',
+      });
+      if (r.ok) {
+        const data = await r.json();
+        if (data.slug) setPubSlug(String(data.slug));
+      }
+    } catch {
+      /* ignore */
+    } finally {
+      setSuggestingSlug(false);
     }
   };
 
@@ -1220,6 +1239,9 @@ export function App() {
                     onClick={() => {
                       setPubErr(null);
                       setShowPublishPanel(true);
+                      if (!pubSlug.trim() && activeJob) {
+                        handleSuggestSlug(activeJob.id, false);
+                      }
                     }}
                   >
                     发布到站点
@@ -2212,16 +2234,32 @@ export function App() {
             <div className="studio-modal-body">
               <div className="modal-field">
                 <label>文章路径标识（Slug）</label>
-                <input
-                  className="field-input"
-                  placeholder="小写英文与短横线，如 software-factory（输入大写会自动规范化）"
-                  value={pubSlug}
-                  onChange={(e) => {
-                    setPubErr(null);
-                    setPubSlug(e.target.value);
-                  }}
-                  required
-                />
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    className="field-input"
+                    placeholder={
+                      suggestingSlug
+                        ? '正在由模型根据标题自动生成英文路径…'
+                        : '小写英文与短横线，如 cs-career-map'
+                    }
+                    value={pubSlug}
+                    onChange={(e) => {
+                      setPubErr(null);
+                      setPubSlug(e.target.value);
+                    }}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="pill-secondary"
+                    style={{ height: 38, flexShrink: 0 }}
+                    disabled={suggestingSlug || !activeJob}
+                    onClick={() => activeJob && handleSuggestSlug(activeJob.id, true)}
+                    title="由模型根据标题与简介自动生成英文路径"
+                  >
+                    {suggestingSlug ? '生成中…' : 'AI 生成'}
+                  </button>
+                </div>
                 {publicSettings?.publish_mode !== 'custom_markdown' &&
                   publicSettings?.site_url &&
                   normalizeSlugInput(pubSlug) && (

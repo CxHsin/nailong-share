@@ -46,7 +46,10 @@ from .models import (
     StepName,
     UpdateSettingsRequest,
 )
+from .llm import OpenAICompatClient
+from .llm.prompts import SLUG_SUGGEST_PROMPT
 from .pipeline import engine, publish_job_to_nailong_share
+from .pipeline.s3_edit import normalize_slug
 
 init_db()
 reconcile_interrupted_jobs()
@@ -264,6 +267,7 @@ def get_job_article(job_id: str) -> dict[str, object]:
         "cover_url": cover_url,
         "title": draft.title,
         "description": draft.description,
+        "suggested_slug": draft.suggested_slug,
         "suggested_tags": draft.suggested_tags,
         "sections": [
             {
@@ -273,6 +277,49 @@ def get_job_article(job_id: str) -> dict[str, object]:
             for sec in draft.sections
         ],
     }
+
+
+@app.post("/api/jobs/{job_id}/suggest-slug")
+async def suggest_job_slug(job_id: str, force: bool = False) -> dict[str, object]:
+    """Generate and persist a concise English kebab-case slug via LLM for any job."""
+    job = get_job_record(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    job_dir = JOBS_DIR / job_id
+    draft_file = job_dir / "03_draft.json"
+    if not draft_file.is_file():
+        raise HTTPException(status_code=404, detail="Draft not generated yet")
+
+    draft = DraftArtifact.model_validate_json(draft_file.read_text(encoding="utf-8"))
+    if draft.suggested_slug and not force:
+        return {"slug": draft.suggested_slug, "cached": True}
+
+    settings = get_settings()
+    slug = ""
+    if settings.api_key:
+        try:
+            client = OpenAICompatClient(settings, timeout_sec=30.0)
+            prompt = (
+                f"文章标题：{draft.title}\n"
+                f"文章简介：{draft.description}\n"
+                f"主题标签：{', '.join(draft.suggested_tags)}\n"
+            )
+            out, _ = await client.chat_json(
+                system_prompt=SLUG_SUGGEST_PROMPT,
+                user_content=prompt,
+                temperature=0.2,
+                max_tokens=128,
+            )
+            slug = normalize_slug(str(out.get("slug") or ""))
+        except Exception:
+            slug = ""
+
+    if not slug:
+        slug = normalize_slug(draft.title) or normalize_slug(job_id) or "note"
+
+    draft.suggested_slug = slug
+    draft_file.write_text(draft.model_dump_json(indent=2), encoding="utf-8")
+    return {"slug": slug, "cached": False}
 
 
 @app.get("/api/jobs/{job_id}/frames")
